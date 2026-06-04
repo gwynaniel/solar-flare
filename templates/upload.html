@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}upload file — Solar Flare Spectra{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8 col-xl-7">
+
+    {% if error %}
+    <div class="alert alert-danger mb-4">{{ error }}</div>
+    {% endif %}
+
+    <div class="card mb-4">
+      <div class="card-body p-4 p-md-5">
+        <form method="post" action="/process" enctype="multipart/form-data" id="uploadForm">
+
+          <div class="mb-4">
+            <label class="form-label">назва запуску</label>
+            <input type="text" class="form-control" name="run_name" placeholder="наприклад: flare x, h-alpha">
+          </div>
+
+          <div class="mb-4">
+            <label class="form-label">dat файли</label>
+            <div id="dropZone" style="cursor:pointer;padding:1.5rem"
+                 onclick="document.getElementById('datFiles').click()">
+              <div class="text-center py-3" id="dropLabel">
+                <div class="upload-title mb-2">upload file</div>
+                <div class="d-flex justify-content-center gap-4 mb-3">
+                  <span class="sparkle">✧</span>
+                  <span class="sparkle">✦</span>
+                </div>
+                <p class="mb-1" style="color:var(--muted)">click або перетягни файли сюди</p>
+                <small>формат: <code>s10n.dat</code> / <code>s10v.dat</code></small>
+              </div>
+              <div id="fileList" class="mt-2 text-center"></div>
+            </div>
+            <input type="file" id="datFiles" name="dat_files" accept=".dat" multiple class="d-none" onchange="showFiles(this)"/>
+          </div>
+
+          <div class="mb-4">
+            <label class="form-label">ручні поправки</label>
+            <input type="file" name="manual_corrections" accept=".csv" class="form-control"/>
+            <div class="form-text mt-2">необов'язково: manual_h2o_corrections.csv або manual_x_corrections.csv</div>
+          </div>
+
+          <div class="d-grid">
+            <button type="submit" class="btn btn-primary btn-lg">start processing</button>
+          </div>
+
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">підказка</div>
+      <div class="card-body">
+        <p class="mb-2">Завантаж DAT-файли парами:</p>
+        <p class="mb-0"><code>s4n.dat</code>, <code>s4v.dat</code>, <code>s6n.dat</code>, <code>s6v.dat</code> ...</p>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+function showFiles(input) {
+  const list = document.getElementById('fileList');
+  const label = document.getElementById('dropLabel');
+  const files = Array.from(input.files || []);
+  if (!files.length) return;
+  label.style.display = 'none';
+  list.innerHTML = files.map(f => `<span class="badge me-1 mb-1">${f.name}</span>`).join('');
+}
+
+const dz = document.getElementById('dropZone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('border-primary'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('border-primary'));
+dz.addEventListener('drop', e => {
+  e.preventDefault();
+  dz.classList.remove('border-primary');
+  const input = document.getElementById('datFiles');
+  input.files = e.dataTransfer.files;
+  showFiles(input);
+});
+</script>
+{% endblock %}

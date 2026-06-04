@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}{{ meta.name }} — Solar Flare Processor{% endblock %}
+{% block content %}
+
+<nav aria-label="breadcrumb" class="mb-3">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="/">Запуски</a></li>
+    <li class="breadcrumb-item active">{{ meta.name }}</li>
+  </ol>
+</nav>
+
+<div class="d-flex align-items-center mb-4 flex-wrap gap-2">
+  <h3 class="mb-0 me-auto">{{ meta.name }}</h3>
+  <small class="text-muted"><i class="bi bi-clock me-1"></i>{{ meta.timestamp[:19].replace('T',' ') }}</small>
+  {% if meta.status == 'done' %}
+    <span class="badge bg-success fs-6"><i class="bi bi-check-circle me-1"></i>Готово</span>
+  {% elif meta.status == 'error' %}
+    <span class="badge bg-danger fs-6"><i class="bi bi-exclamation-circle me-1"></i>Помилка</span>
+  {% else %}
+    <span class="badge bg-primary fs-6"><i class="bi bi-arrow-repeat me-1"></i>Обробка</span>
+  {% endif %}
+</div>
+
+{% if meta.status == 'error' %}
+<div class="alert alert-danger">
+  <h6><i class="bi bi-exclamation-triangle me-1"></i>Помилка під час обробки:</h6>
+  <pre class="mb-0" style="white-space:pre-wrap;font-size:.8rem">{{ meta.error }}</pre>
+</div>
+{% endif %}
+
+{% if meta.status == 'done' %}
+
+{# ── B-field summary table ─────────────────────────────────────────────── #}
+{% if origin %}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-table me-1"></i>Зведена таблиця Bc (Гс) по розрізах</span>
+    <div class="d-flex gap-2">
+      <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#originBox">Показати/сховати</button>
+      <a href="/run/{{ meta.id }}/download/origin_B_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV Bc</a>
+      <a href="/run/{{ meta.id }}/download/calculations_insert.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX</a>
+      <a href="/run/{{ meta.id }}/download/calculations_full.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX full</a>
+      <a href="/run/{{ meta.id }}/download/origin_Bc_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>Bc</a>
+      <a href="/run/{{ meta.id }}/download/origin_BW_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>BW</a>
+      <a href="/run/{{ meta.id }}/download/origin_B_table_with_units.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV з одиницями</a>
+    </div>
+  </div>
+  <div id="originBox" class="collapse show">
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover mb-0 text-center">
+          <thead class="table-dark">
+            <tr>
+              {% for key in origin[0].keys() %}
+              <th>{{ key }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in origin %}
+            <tr>
+              {% for val in row.values() %}
+              <td>{{ val if val != '' else '—' }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{# ── Slices grid ───────────────────────────────────────────────────────── #}
+<h5 class="mb-3"><i class="bi bi-layers me-1 text-primary"></i>Розрізи</h5>
+<div class="row g-3 mb-4">
+  {% for ci in cuts_info %}
+  <div class="col-md-6 col-xl-4">
+    <div class="card h-100">
+      <div class="card-header fw-semibold">Розріз {{ ci.cut }}</div>
+      {% if ci.has_full_plot %}
+      <a href="/run/{{ meta.id }}/slice/{{ ci.cut }}">
+        <img src="/run/{{ meta.id }}/img/slice_{{ '%02d'|format(ci.cut) }}/calibrated_profiles_full.png"
+             class="plot-img" loading="lazy" alt="full profile cut {{ ci.cut }}"/>
+      </a>
+      {% endif %}
+      <div class="card-body pt-2">
+        <a href="/run/{{ meta.id }}/slice/{{ ci.cut }}" class="btn btn-sm btn-outline-primary w-100">
+          <i class="bi bi-bar-chart me-1"></i>Детально
+        </a>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{# ── summary_B_by_line table ────────────────────────────────────── #}
+{% if summary %}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-list-columns me-1"></i>summary_B_by_line &mdash; всі лінії</span>
+    <div class="d-flex gap-2">
+      <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#summaryBox">Показати/сховати</button>
+      <a href="/run/{{ meta.id }}/download/summary_B_by_line.csv" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-download me-1"></i>CSV
+      </a>
+    </div>
+  </div>
+  <div id="summaryBox" class="collapse">
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover mb-0">
+          <thead class="table-dark">
+            <tr>
+              {% for key in summary[0].keys() %}
+              <th>{{ key }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in summary %}
+            <tr class="{{ 'table-success' if row.get('status') == 'ok' else ('table-danger' if row.get('status') and row.get('status') != 'ok' else '') }}">
+              {% for val in row.values() %}
+              <td>{{ val if val != '' else '—' }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{# ── calibration_summary table ──────────────────────────────────── #}
+{% if calib_summary %}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-sliders me-1"></i>calibration_summary</span>
+    <div class="d-flex gap-2 align-items-center">
+      <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#calibSummaryBox">Показати/сховати</button>
+      <a href="/run/{{ meta.id }}/download/calibration_summary.csv" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-download me-1"></i>CSV
+      </a>
+    </div>
+  </div>
+  <div id="calibSummaryBox" class="collapse">
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover mb-0" style="font-size:.8rem">
+          <thead class="table-dark">
+            <tr>
+              {% for key in calib_summary[0].keys() %}
+              <th>{{ key }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in calib_summary %}
+            <tr>
+              {% for val in row.values() %}
+              <td>{{ val if val != '' else '—' }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{# ── Run log ───────────────────────────────────────────────────────────── #}
+{% if log_text %}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between">
+    <span><i class="bi bi-journal-text me-1"></i>Лог виконання</span>
+    <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#logBox">
+      Показати/сховати
+    </button>
+  </div>
+  <div id="logBox" class="collapse">
+    <div class="card-body p-0">
+      <pre class="log-box m-0">{{ log_text }}</pre>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{% endif %}{# end status == done #}
+
+<div class="mt-2">
+  <form method="post" action="/run/{{ meta.id }}/delete" onsubmit="return confirm('Видалити цей запуск і всі результати?')">
+    <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Видалити запуск</button>
+  </form>
+</div>
+
+{% endblock %}
