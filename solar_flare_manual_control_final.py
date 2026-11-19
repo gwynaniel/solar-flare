@@ -33,6 +33,7 @@ import math
 import re
 import shutil
 from pathlib import Path
+from spectral_lines import LINE_CATALOG, DEFAULT_MAGNETIC_LINES, select_magnetic_lines
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -56,13 +57,15 @@ CUTS = [4, 6, 8, 10, 12, 14, 16, 18, 20]
 
 # x0_mA — табличне зміщення від H-alpha.
 # Для головної таблиці беремо Ti I 6554, Fe I 6569, Ca I 6572.
-LINES = [
-    {"key": "Ti1", "label": "Ti I 6554.223", "element": "Ti1", "x0_mA": -8594.0, "C": 4.60, "window": (-8900.0, -8300.0)},
-    {"key": "Ti2", "label": "Ti I 6556.062", "element": "Ti2", "x0_mA": -6755.0, "C": 3.99, "window": (-7050.0, -6450.0)},
-    {"key": "Fe1", "label": "Fe I 6569.214", "element": "Fe1", "x0_mA": 6397.0, "C": 3.61, "window": (6000.0, 6750.0)},
-    {"key": "Ca1", "label": "Ca I 6572.779", "element": "Ca1", "x0_mA": 9962.0, "C": 3.30, "window": (9500.0, 10300.0)},
-]
-MAIN_COLUMNS = ["Ti1", "Fe1", "Ca1"]
+# Updated 25.09.2026 catalogue. Per-run selection is passed to functions;
+# never mutate these module globals while Flask serves other requests.
+LINES = list(LINE_CATALOG.values())
+MAIN_COLUMNS = list(DEFAULT_MAGNETIC_LINES)
+
+
+C_LIGHT_KM_S = 300000.0
+H_ALPHA_A = 6562.800
+REFERENCE_VELOCITY_CUT = 4
 
 # Телурична H2O-лінія з таблиці: +1400 mA від H-alpha.
 H2O_EXPECTED_MA = 1400.0
@@ -102,7 +105,8 @@ CONTINUUM_EXCLUDE_WINDOWS = [
     (-3500.0, 3500.0),   # H-alpha і її широкі крила не використовуємо для континууму
     (900.0, 1900.0),     # H2O
     (-9000.0, -8200.0),  # Ti I 6554
-    (-7200.0, -6300.0),  # Ti I 6556
+    (-7200.0, -6200.0),   # Ti I 6556
+    (-3550.0, -2800.0),   # Ti II 6559
     (5900.0, 6900.0),    # Fe I 6569
     (9400.0, 10400.0),   # Ca I 6572
 ]
@@ -585,6 +589,176 @@ def bisector_points_for_line(x: np.ndarray, y: np.ndarray, line: dict) -> Option
 
 
 
+def stokes_i_average_profile(
+    x_n: np.ndarray,
+    y_n: np.ndarray,
+    x_v: np.ndarray,
+    y_v: np.ndarray,
+    x_window: Optional[Tuple[float, float]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Повертає профіль Стокса I = [(I+V)+(I-V)]/2 на спільній x-сітці."""
+    x_n = np.asarray(x_n, dtype=float)
+    y_n = np.asarray(y_n, dtype=float)
+    x_v = np.asarray(x_v, dtype=float)
+    y_v = np.asarray(y_v, dtype=float)
+
+    lo = max(float(np.nanmin(x_n)), float(np.nanmin(x_v)))
+    hi = min(float(np.nanmax(x_n)), float(np.nanmax(x_v)))
+    if x_window is not None:
+        lo = max(lo, float(x_window[0]))
+        hi = min(hi, float(x_window[1]))
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        return np.array([], dtype=float), np.array([], dtype=float)
+
+    dn = np.diff(x_n[np.isfinite(x_n)])
+    dv = np.diff(x_v[np.isfinite(x_v)])
+    dn = dn[dn > 0]
+    dv = dv[dv > 0]
+    steps = []
+    if len(dn): steps.append(float(np.nanmedian(dn)))
+    if len(dv): steps.append(float(np.nanmedian(dv)))
+    step = max(steps) if steps else 1.0
+    if not np.isfinite(step) or step <= 0:
+        step = 1.0
+
+    x_common = np.arange(lo, hi + 0.25 * step, step, dtype=float)
+    yn = interp_on(x_n, y_n, x_common)
+    yv = interp_on(x_v, y_v, x_common)
+    good = np.isfinite(x_common) & np.isfinite(yn) & np.isfinite(yv)
+    x_common = x_common[good]
+    y_i = 0.5 * (yn[good] + yv[good])
+    return x_common, y_i
+
+
+def bisector_at_depth_fraction(
+    x: np.ndarray,
+    y: np.ndarray,
+    line: dict,
+    fraction: float = 0.50,
+) -> Tuple[Optional[float], dict]:
+    """Положення бісектора профілю на заданій частці повної глибини лінії."""
+    lo, hi = line["window"]
+    x0 = float(line["x0_mA"])
+    mask = (x >= lo) & (x <= hi) & np.isfinite(x) & np.isfinite(y)
+    xx, yy = np.asarray(x[mask], dtype=float), np.asarray(y[mask], dtype=float)
+    info = {
+        "status": "failed", "fraction_of_depth": float(fraction),
+        "x_left_mA": np.nan, "x_right_mA": np.nan,
+        "x_bisector_mA": np.nan, "max_depth": np.nan,
+    }
+    if len(xx) < 40:
+        info["status"] = "too_few_points"
+        return None, info
+
+    ys = smooth_arr(yy, 1.8)
+    baseline = local_linear_baseline(xx, ys)
+    depth = baseline - ys
+    core_zone = (xx >= x0 - 260.0) & (xx <= x0 + 260.0)
+    if np.count_nonzero(core_zone) < 5:
+        core_zone = np.ones_like(xx, dtype=bool)
+    zone_idx = np.where(core_zone)[0]
+    core_i = zone_idx[int(np.nanargmax(depth[core_zone]))]
+    max_depth = float(depth[core_i])
+    info["max_depth"] = max_depth
+    if not np.isfinite(max_depth) or max_depth <= 0.005:
+        info["status"] = "no_absorption_depth"
+        return None, info
+
+    norm_depth = depth / max_depth
+    target = float(fraction)
+
+    def crossing(xa: np.ndarray, da: np.ndarray, prefer_last: bool) -> Optional[float]:
+        s = da - target
+        ids = np.where(s[:-1] * s[1:] <= 0)[0]
+        if len(ids) == 0:
+            return None
+        idx = int(ids[-1] if prefer_last else ids[0])
+        d0, d1 = float(da[idx]), float(da[idx + 1])
+        x0c, x1c = float(xa[idx]), float(xa[idx + 1])
+        if d1 == d0:
+            return 0.5 * (x0c + x1c)
+        return x0c + (target - d0) * (x1c - x0c) / (d1 - d0)
+
+    xl = crossing(xx[:core_i + 1], norm_depth[:core_i + 1], True)
+    xr = crossing(xx[core_i:], norm_depth[core_i:], False)
+    if xl is None or xr is None or not np.isfinite(xl) or not np.isfinite(xr) or xr <= xl:
+        info["status"] = "crossing_failed"
+        return None, info
+
+    xb = 0.5 * (xl + xr)
+    info.update({
+        "status": "ok",
+        "x_left_mA": float(xl),
+        "x_right_mA": float(xr),
+        "x_bisector_mA": float(xb),
+        "target_normalized_depth": target,
+    })
+    return float(xb), info
+
+
+def plot_velocity_stokes_i_debug(
+    slice_dir: Path,
+    cut: int,
+    line: dict,
+    x_i: np.ndarray,
+    y_i: np.ndarray,
+    info: dict,
+) -> None:
+    """Діагностичний рисунок положення бісектора Стокса I на половинній глибині."""
+    try:
+        safe_name = line["label"].replace(" ", "_").replace(".", "_")
+        lo, hi = line["window"]
+        mask = (x_i >= lo) & (x_i <= hi)
+        fig, ax = plt.subplots(figsize=(8.2, 4.3))
+        ax.plot(x_i[mask], y_i[mask], "k-", lw=1.2, label=r"Стокс $I=(n+v)/2$")
+        xl = float(info.get("x_left_mA", np.nan))
+        xr = float(info.get("x_right_mA", np.nan))
+        xb = float(info.get("x_bisector_mA", np.nan))
+        if np.isfinite(xl): ax.axvline(xl, color="0.45", ls=":", lw=1.0, label="ліве крило, 1/2 глибини")
+        if np.isfinite(xr): ax.axvline(xr, color="0.45", ls=":", lw=1.0, label="праве крило, 1/2 глибини")
+        if np.isfinite(xb): ax.axvline(xb, color="black", ls="--", lw=1.5, label="середня точка бісектора")
+        ax.set_title(f"Розріз {cut}: центр для променевої швидкості — {line['label']}")
+        ax.set_xlabel("x, mÅ від H-alpha")
+        ax.set_ylabel("Відносна інтенсивність")
+        ax.grid(True, alpha=0.25)
+        ax.legend(loc="best", fontsize=8)
+        fig.tight_layout()
+        fig.savefig(slice_dir / f"velocity_StokesI_halfdepth_{safe_name}.png", dpi=180)
+        plt.close(fig)
+    except Exception:
+        pass
+
+
+def plot_velocity_sign_scheme(output_dir: Path) -> None:
+    """Допоміжна схема для перевірки знаків доплерівських швидкостей."""
+    fig = None
+    try:
+        fig, ax = plt.subplots(figsize=(10.0, 4.8))
+        ax.set_xlim(-11.5, 11.5)
+        ax.set_ylim(-1.8, 2.2)
+        ax.axhline(0, color="black", lw=1.2)
+        positions = {"Ti I": -9.81, "H2O": 0.0, "Fe I": 4.96, "Ca I": 8.47}
+        for label, xpos in positions.items():
+            ax.vlines(xpos, -0.20, 0.55, color="black", lw=2.0)
+            ax.text(xpos, 0.72, label, ha="center", va="bottom", fontsize=11)
+        ax.annotate("синя область: підйом, vL < 0", xy=(-9.2, -0.55), xytext=(-2.0, -0.55),
+                    arrowprops=dict(arrowstyle="->", lw=1.4), ha="right", va="center")
+        ax.annotate("червона область: опускання, vL > 0", xy=(9.2, -1.05), xytext=(2.0, -1.05),
+                    arrowprops=dict(arrowstyle="->", lw=1.4), ha="left", va="center")
+        ax.text(-5.1, 1.55, "Ti I: віддаль зростає -> зсув ліворуч -> vL < 0", ha="center")
+        ax.text(5.3, 1.55, "Fe I, Ca I: віддаль зростає -> зсув праворуч -> vL > 0", ha="center")
+        ax.set_xlabel("Спектральна координата відносно телуричної H2O")
+        ax.set_yticks([])
+        ax.set_title("Схема визначення знака променевої швидкості")
+        for spine in ["left", "right", "top"]:
+            ax.spines[spine].set_visible(False)
+        fig.tight_layout()
+        fig.savefig(Path(output_dir) / "velocity_sign_scheme.png", dpi=200)
+    finally:
+        if fig is not None:
+            plt.close(fig)
+
+
 def plot_core_debug(
     slice_dir: Path,
     cut: int,
@@ -628,7 +802,7 @@ def plot_core_debug(
         pass
 
 
-def compute_line_result(cut: int, line: dict, x_n: np.ndarray, y_n: np.ndarray, x_v: np.ndarray, y_v: np.ndarray, slice_dir: Path) -> dict:
+def compute_line_result(cut: int, line: dict, x_n: np.ndarray, y_n: np.ndarray, x_v: np.ndarray, y_v: np.ndarray, slice_dir: Path, plot_diagnostics=True) -> dict:
     label = line["label"]
     safe_name = label.replace(" ", "_").replace(".", "_")
     line_dir = slice_dir / "DAT_lines_and_bisectors" / safe_name
@@ -685,6 +859,35 @@ def compute_line_result(cut: int, line: dict, x_n: np.ndarray, y_n: np.ndarray, 
         else:
             status_w = "too_few_bisector_levels"
 
+    # Центр лінії для променевої швидкості за уточненим алгоритмом:
+    # 1) формуємо Стокс I = (n+v)/2 на спільній сітці;
+    # 2) будуємо бісектор Стокса I;
+    # 3) беремо його середню точку на половинній глибині лінії.
+    x_center_for_velocity = np.nan
+    velocity_center_method = "failed"
+    velocity_bisector_status = "failed"
+    x_i, y_i = stokes_i_average_profile(x_n, y_n, x_v, y_v, line["window"])
+    velocity_info = {}
+    if len(x_i) >= 40:
+        save_dat_no_header(line_dir / f"s{cut}I_{safe_name}_line.dat", x_i, y_i)
+        x_half, velocity_info = bisector_at_depth_fraction(x_i, y_i, line, 0.50)
+        velocity_bisector_status = str(velocity_info.get("status", "failed"))
+        if x_half is not None and np.isfinite(x_half):
+            x_center_for_velocity = float(x_half)
+            velocity_center_method = "Stokes_I_bisector_at_half_depth"
+            save_dat_no_header(
+                line_dir / f"s{cut}I_{safe_name}_bisector_half_depth.dat",
+                np.asarray([x_center_for_velocity]),
+                np.asarray([0.50]),
+            )
+        if plot_diagnostics:
+            plot_velocity_stokes_i_debug(slice_dir, cut, line, x_i, y_i, velocity_info)
+
+    # Резервний варіант потрібний лише коли половинний бісектор технічно не побудувався.
+    if (not np.isfinite(x_center_for_velocity)) and (xcn is not None) and (xcv is not None):
+        x_center_for_velocity = float(0.5 * (xcn + xcv))
+        velocity_center_method = "core_midpoint_fallback"
+
     polarity = ""
     if np.isfinite(dx_c):
         if dx_c > 0:
@@ -694,7 +897,8 @@ def compute_line_result(cut: int, line: dict, x_n: np.ndarray, y_n: np.ndarray, 
         else:
             polarity = "0"
 
-    plot_core_debug(slice_dir, cut, line, x_n, y_n, x_v, y_v, xcn, xcv, dx_c, delta_lambda_c, B_c)
+    if plot_diagnostics:
+        plot_core_debug(slice_dir, cut, line, x_n, y_n, x_v, y_v, xcn, xcv, dx_c, delta_lambda_c, B_c)
 
     return {
         "cut": cut,
@@ -714,6 +918,13 @@ def compute_line_result(cut: int, line: dict, x_n: np.ndarray, y_n: np.ndarray, 
         "B_W_G": B_w,
         "status_BW": status_w,
         "n_bisector_levels": nlev,
+        "x_center_for_velocity_mA": x_center_for_velocity,
+        "velocity_center_method": velocity_center_method,
+        "velocity_bisector_status": velocity_bisector_status,
+        "velocity_half_depth_fraction": 0.50,
+        "velocity_x_left_halfdepth_mA": velocity_info.get("x_left_mA", np.nan),
+        "velocity_x_right_halfdepth_mA": velocity_info.get("x_right_mA", np.nan),
+        "lambda_A": float(line["lambda_A"]),
     }
 
 
@@ -757,13 +968,14 @@ def write_manual_template(rows: List[dict], template_file: Optional[Path] = None
         df.to_csv(path, index=False, encoding="utf-8-sig")
 
 
-def origin_table_from_summary(summary: pd.DataFrame, cuts: List[int], value_col: str) -> pd.DataFrame:
+def origin_table_from_summary(summary: pd.DataFrame, cuts: List[int], value_col: str, selected_lines=None) -> pd.DataFrame:
+    keys = [line["key"] for line in (selected_lines or LINES)]
     rows = []
     for cut in cuts:
-        row = {"Номер розрізу": cut, "Ti1": "", "Fe1": "", "Ca1": ""}
+        row = {"Номер розрізу": cut, **{key: "" for key in keys}}
         if len(summary):
             part = summary[summary["cut"] == cut]
-            for col in MAIN_COLUMNS:
+            for col in keys:
                 vals = pd.to_numeric(part.loc[part["line_key"] == col, value_col], errors="coerce").dropna()
                 if len(vals):
                     row[col] = f"{vals.iloc[0]:.2f}"
@@ -771,26 +983,28 @@ def origin_table_from_summary(summary: pd.DataFrame, cuts: List[int], value_col:
     return pd.DataFrame(rows)
 
 
-def write_origin_tables(out_dir: Path, summary: pd.DataFrame, cuts: List[int]) -> None:
-    bc = origin_table_from_summary(summary, cuts, "B_c_G")
-    bw = origin_table_from_summary(summary, cuts, "B_W_G")
+def write_origin_tables(out_dir: Path, summary: pd.DataFrame, cuts: List[int], selected_lines=None) -> None:
+    keys = [line["key"] for line in (selected_lines or LINES)]
+    bc = origin_table_from_summary(summary, cuts, "B_c_G", selected_lines)
+    bw = origin_table_from_summary(summary, cuts, "B_W_G", selected_lines)
     bc.to_csv(out_dir / "origin_Bc_table.csv", index=False, encoding="utf-8-sig")
     bw.to_csv(out_dir / "origin_BW_table.csv", index=False, encoding="utf-8-sig")
     # Головна таблиця — B_c, бо керівник питає саме Bc(G) на прикладі.
     bc.to_csv(out_dir / "origin_B_table.csv", index=False, encoding="utf-8-sig")
     with open(out_dir / "origin_B_table_with_units.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["Номер розрізу", "Ti1", "Fe1", "Ca1"])
-        w.writerow(["", "Bc(Gs)", "Bc(Gs)", "Bc(Gs)"])
+        w.writerow(["Номер розрізу", *keys])
+        w.writerow(["", *["Bc(Gs)" for _ in keys]])
         for _, r in bc.iterrows():
-            w.writerow([r["Номер розрізу"], r["Ti1"], r["Fe1"], r["Ca1"]])
+            w.writerow([r["Номер розрізу"], *[r[k] for k in keys]])
 
 
 def plot_B_table(out_dir: Path, df: pd.DataFrame, value_name: str, filename: str) -> None:
     try:
         fig, ax = plt.subplots(figsize=(8, 4.8))
         x = pd.to_numeric(df["Номер розрізу"], errors="coerce")
-        for col, marker in [("Ti1", "s"), ("Fe1", "o"), ("Ca1", "^")]:
+        for idx, col in enumerate(c for c in df.columns if c != "Номер розрізу"):
+            marker = ["s", "o", "^", "D", "v"][idx % 5]
             y = pd.to_numeric(df[col].replace("", np.nan), errors="coerce")
             ax.plot(x, y, marker=marker, lw=1.2, label=col)
         ax.axhline(0, color="gray", lw=0.8)
@@ -810,13 +1024,13 @@ def plot_B_table(out_dir: Path, df: pd.DataFrame, value_name: str, filename: str
 # =========================
 
 
-def plot_full(slice_dir: Path, cut: int, x_n: np.ndarray, y_n: np.ndarray, x_v: np.ndarray, y_v: np.ndarray) -> None:
+def plot_full(slice_dir: Path, cut: int, x_n: np.ndarray, y_n: np.ndarray, x_v: np.ndarray, y_v: np.ndarray, selected_lines=None) -> None:
     fig, ax = plt.subplots(figsize=(13, 5))
     ax.plot(x_n, y_n, "k-", lw=0.8, label=f"s{cut}n calibrated")
     ax.plot(x_v, y_v, "b-", lw=0.8, label=f"s{cut}v calibrated")
     ax.axvline(0, color="gray", lw=0.8, ls="--", label="H-alpha lab")
     ax.axvline(H2O_EXPECTED_MA, color="green", lw=0.8, ls=":", label="H2O +1400")
-    for ln in LINES:
+    for ln in (selected_lines or LINES):
         ax.axvline(ln["x0_mA"], color="red", lw=0.6, alpha=0.35)
     ax.set_xlim(-22000, 27000)
     ax.set_xlabel("x, mA від H-alpha")
@@ -868,6 +1082,9 @@ def process_cut(
     manual: Dict[int, Dict[str, float]],
     base_dir: Optional[Path] = None,
     out_dir: Optional[Path] = None,
+    selected_lines=None,
+    halpha_diagnostic=True,
+    plot_diagnostics=True,
 ) -> Tuple[List[dict], dict, List[str]]:
     if base_dir is None:
         base_dir = BASE_DIR
@@ -939,9 +1156,21 @@ def process_cut(
     save_dat_no_header(full_dir / f"s{cut}n_calibrated_full.dat", x_n, y_n)
     save_dat_no_header(full_dir / f"s{cut}v_calibrated_full.dat", x_v, y_v)
 
-    plot_full(slice_dir, cut, x_n, y_n, x_v, y_v)
-    plot_h2o(slice_dir, cut, x_n, y_n, x_v, y_v)
-    plot_halpha(slice_dir, cut, x_n, y_n, x_v, y_v)
+    if plot_diagnostics:
+        plot_full(slice_dir, cut, x_n, y_n, x_v, y_v, selected_lines)
+        plot_h2o(slice_dir, cut, x_n, y_n, x_v, y_v)
+    if halpha_diagnostic:
+        if plot_diagnostics:
+            plot_halpha(slice_dir, cut, x_n, y_n, x_v, y_v)
+        # The line-centre intensity relative to continuum (continuum is 1
+        # after normalization). Used for an article-Fig.2-like plot.
+        i_n = float(np.interp(0.0, x_n, y_n)) if min(x_n) <= 0 <= max(x_n) else np.nan
+        i_v = float(np.interp(0.0, x_v, y_v)) if min(x_v) <= 0 <= max(x_v) else np.nan
+        i0 = float(np.nanmean([i_n, i_v])) if np.isfinite([i_n, i_v]).any() else np.nan
+        pd.DataFrame([{"cut":cut, "I0_over_Icont":i0,
+                       "I0_over_Icont_n":i_n, "I0_over_Icont_v":i_v,
+                       "coordinate_mA":0.0, "continuum_normalized":True}]).to_csv(
+            slice_dir / "halpha_emission.csv", index=False, encoding="utf-8-sig")
 
     calib_info = {
         "cut": cut,
@@ -980,7 +1209,7 @@ def process_cut(
         {"polarization": "v", **cont_info_v},
     ]).to_csv(slice_dir / "continuum_normalization_info.csv", index=False, encoding="utf-8-sig")
 
-    line_results = [compute_line_result(cut, line, x_n, y_n, x_v, y_v, slice_dir) for line in LINES]
+    line_results = [compute_line_result(cut, line, x_n, y_n, x_v, y_v, slice_dir, plot_diagnostics) for line in (selected_lines or LINES)]
     pd.DataFrame(line_results).to_csv(slice_dir / "line_summary.csv", index=False, encoding="utf-8-sig")
 
     logs.append(f"=== Розріз {cut} ===")
@@ -1063,7 +1292,7 @@ def _latex_table(headers: List[str], rows: List[List[object]], caption: str = ""
     return "\n".join(out)
 
 
-def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, calib: pd.DataFrame, cuts: List[int]) -> None:
+def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, calib: pd.DataFrame, cuts: List[int], selected_lines=None) -> None:
     """
     Створює LaTeX-файли з формулами і таблицями розрахунків.
 
@@ -1071,6 +1300,8 @@ def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, c
     - calculations_insert.tex — фрагмент для вставки в диплом;
     - calculations_full.tex   — повний мінімальний документ для перевірки компіляції.
     """
+    selected_lines = selected_lines if selected_lines is not None else LINES
+    keys = [line["key"] for line in selected_lines]
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1154,7 +1385,7 @@ def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, c
     lines.append("")
 
     coeff_rows = []
-    for line in LINES:
+    for line in selected_lines:
         coeff_rows.append([line["element"], line["label"], float(line["x0_mA"]), float(line["C"])])
     lines.append(_latex_table(
         ["Позначення", "Спектральна лінія", r"\(\lambda-\lambda_{H\alpha}\), m\AA", r"\(C\)"],
@@ -1189,7 +1420,7 @@ def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, c
         rows = []
         for cut in cuts:
             row = [cut]
-            for key in MAIN_COLUMNS:
+            for key in keys:
                 val = np.nan
                 if len(summary):
                     part = summary[(summary.get("cut") == cut) & (summary.get("line_key") == key)]
@@ -1202,14 +1433,14 @@ def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, c
 
     if len(summary):
         lines.append(_latex_table(
-            ["Розріз", "Ti I", "Fe I", "Ca I"],
+            ["Розріз", *[line["label"] for line in selected_lines]],
             make_pivot_rows("B_c_G"),
             r"Зведена таблиця магнітного поля \(B_c\), визначеного за ядрами спектральних ліній.",
             "tab:Bc_results"
         ))
         lines.append("")
         lines.append(_latex_table(
-            ["Розріз", "Ti I", "Fe I", "Ca I"],
+            ["Розріз", *[line["label"] for line in selected_lines]],
             make_pivot_rows("B_W_G"),
             r"Зведена таблиця магнітного поля \(B_W\), визначеного за бісекторами профілів.",
             "tab:BW_results"
@@ -1258,16 +1489,375 @@ def generate_latex_calculation_report(output_dir: Path, summary: pd.DataFrame, c
 
 
 
+# =========================
+# ПРОМЕНЕВІ ШВИДКОСТІ
+# =========================
+
+def _line_meta_by_key() -> Dict[str, dict]:
+    return {line["key"]: line for line in LINES}
+
+
+def compute_radial_velocity_outputs(output_dir: Path, summary: pd.DataFrame, calib: pd.DataFrame, cuts: List[int], reference_cut: int = REFERENCE_VELOCITY_CUT, selected_lines=None, plot_main=True) -> pd.DataFrame:
+    """
+    Окрема функція для визначення променевих швидкостей за алгоритмом керівника.
+
+    Центр сонячної лінії визначається за бісектором усередненого профілю
+    Стокса I=(n+v)/2 на половинній глибині. Знак визначається за зміною
+    signed-відстані D=x_line-x_H2O відносно обраного опорного розрізу.
+    геометричне правило через модуль віддалі наведено нижче.
+
+    Для ліній, які лежать ЛІВОРУЧ від H2O, тобто Ti I:
+        якщо |x_line - x_H2O| стало більшим, лінія змістилась у фіолетову область,
+        плазма піднімається, знак швидкості мінус.
+
+    Для ліній, які лежать ПРАВОРУЧ від H2O, тобто Fe I і Ca I:
+        якщо |x_line - x_H2O| стало більшим, лінія змістилась у червону область,
+        плазма опускається, знак швидкості плюс.
+
+    Формули:
+        rho_i(L) = |x_i(L) - x_H2O(L)|
+        d_rho_i(L) = rho_i(L) - rho_i(reference_cut)
+        sign_i = -1 для ліній ліворуч від H2O, +1 для ліній праворуч від H2O
+        d_lambda_i(L) = sign_i * d_rho_i(L)
+        v_L = c * d_lambda_i(A) / lambda_0
+    """
+    selected_lines = selected_lines if selected_lines is not None else LINES
+    keys = [line["key"] for line in selected_lines]
+    output_dir = Path(output_dir)
+    rows: List[dict] = []
+    if summary is None or not len(summary):
+        empty = pd.DataFrame()
+        empty.to_csv(output_dir / "radial_velocity_by_line.csv", index=False, encoding="utf-8-sig")
+        return empty
+
+    summary = summary.copy()
+    calib = calib.copy() if calib is not None else pd.DataFrame()
+    meta = _line_meta_by_key()
+
+    # Середній центр H2O після калібрування для кожного розрізу.
+    h2o_by_cut: Dict[int, float] = {}
+    if len(calib):
+        for _, r in calib.iterrows():
+            try:
+                cut = int(r.get("cut"))
+            except Exception:
+                continue
+            vals = []
+            for col in ["h2o_n_after", "h2o_v_after"]:
+                try:
+                    v = float(r.get(col))
+                    if np.isfinite(v):
+                        vals.append(v)
+                except Exception:
+                    pass
+            h2o_by_cut[cut] = float(np.mean(vals)) if vals else H2O_EXPECTED_MA
+
+    # Спершу формуємо модуль віддалі rho = |line - H2O| для кожної лінії і розрізу.
+    for _, r in summary.iterrows():
+        try:
+            cut = int(r.get("cut"))
+        except Exception:
+            continue
+
+        line_key = str(r.get("line_key"))
+        line_info = meta.get(line_key, {})
+        if not line_info:
+            continue
+
+        try:
+            x_center = float(r.get("x_center_for_velocity_mA"))
+        except Exception:
+            x_center = np.nan
+
+        if not np.isfinite(x_center):
+            # Сумісність зі старими summary-файлами: беремо середину між ядрами n і v.
+            try:
+                xcn_old = float(r.get("x_core_n_mA"))
+                xcv_old = float(r.get("x_core_v_mA"))
+                if np.isfinite(xcn_old) and np.isfinite(xcv_old):
+                    x_center = 0.5 * (xcn_old + xcv_old)
+            except Exception:
+                pass
+        if not np.isfinite(x_center):
+            continue
+
+        h2o_center = h2o_by_cut.get(cut, H2O_EXPECTED_MA)
+        lambda_A = float(r.get("lambda_A", H_ALPHA_A + float(line_info.get("x0_mA", 0.0)) / 1000.0))
+
+        signed_line_minus_h2o = float(x_center - h2o_center)
+        abs_distance = abs(signed_line_minus_h2o)
+
+        # Визначаємо, з якого боку від H2O лежить лінія.
+        # Ti-лінії мають x0 < +1400 mA, Fe/Ca — x0 > +1400 mA.
+        x0_mA = float(line_info.get("x0_mA", 0.0))
+        if x0_mA < H2O_EXPECTED_MA:
+            side = "left_of_H2O"
+            velocity_sign_factor = -1.0
+            sign_rule = "left: larger_abs_distance => blueshift => v_L_negative"
+        else:
+            side = "right_of_H2O"
+            velocity_sign_factor = +1.0
+            sign_rule = "right: larger_abs_distance => redshift => v_L_positive"
+
+        rows.append({
+            "cut": cut,
+            "line_key": line_key,
+            "line": r.get("line", line_info.get("label", line_key)),
+            "lambda_A": lambda_A,
+            "h2o_center_mA": h2o_center,
+            "x_line_center_mA": x_center,
+            "center_method": r.get("velocity_center_method", ""),
+            "line_side_relative_to_H2O": side,
+            "velocity_sign_factor": velocity_sign_factor,
+            "velocity_sign_rule": sign_rule,
+            "delta_line_minus_H2O_signed_mA": signed_line_minus_h2o,
+            "distance_abs_line_H2O_mA": abs_distance,
+        })
+
+    vel = pd.DataFrame(rows)
+    if not len(vel):
+        vel.to_csv(output_dir / "radial_velocity_by_line.csv", index=False, encoding="utf-8-sig")
+        return vel
+
+    # Нуль-пункт: віддаль в обраному опорному розрізі для кожної лінії.
+    ref_abs_values = {}
+    for line_key in sorted(vel["line_key"].unique()):
+        part = vel[(vel["cut"] == reference_cut) & (vel["line_key"] == line_key)]
+        if len(part):
+            ref_abs_values[line_key] = float(part.iloc[0]["distance_abs_line_H2O_mA"])
+
+    out_rows = []
+    for _, r in vel.iterrows():
+        line_key = r["line_key"]
+        ref_abs = ref_abs_values.get(line_key, np.nan)
+        # Основна формула знака: D(L)-D(reference_cut), де D=x_line-x_H2O.
+        ref_part = vel[(vel["cut"] == reference_cut) & (vel["line_key"] == line_key)]
+        ref_signed = float(ref_part.iloc[0]["delta_line_minus_H2O_signed_mA"]) if len(ref_part) else np.nan
+        if np.isfinite(ref_abs) and np.isfinite(ref_signed):
+            delta_abs_mA = float(r["distance_abs_line_H2O_mA"] - ref_abs)
+            doppler_delta_lambda_mA = float(r["delta_line_minus_H2O_signed_mA"] - ref_signed)
+            v_km_s = C_LIGHT_KM_S * (doppler_delta_lambda_mA / 1000.0) / float(r["lambda_A"])
+            v_abs_km_s = abs(v_km_s)
+        else:
+            delta_abs_mA = np.nan
+            doppler_delta_lambda_mA = np.nan
+            v_km_s = np.nan
+            v_abs_km_s = np.nan
+
+        motion = ""
+        if np.isfinite(v_km_s):
+            if v_km_s > 0:
+                motion = "+ опускання / червоне зміщення / від спостерігача"
+            elif v_km_s < 0:
+                motion = "- підйом / фіолетове зміщення / до спостерігача"
+            else:
+                motion = "0"
+
+        d = dict(r)
+        d.update({
+            "reference_cut": reference_cut,
+            "reference_distance_abs_line_H2O_mA": ref_abs,
+            "reference_D_signed_line_minus_H2O_mA": ref_signed,
+            "delta_abs_distance_relative_to_reference_mA": delta_abs_mA,
+            "doppler_delta_lambda_signed_mA": doppler_delta_lambda_mA,
+            # Старі назви лишаємо для сумісності з таблицями та LaTeX.
+            "delta_relative_to_reference_mA": doppler_delta_lambda_mA,
+            "v_L_km_s": v_km_s,
+            "v_L_abs_km_s": v_abs_km_s,
+            "motion_interpretation": motion,
+        })
+        out_rows.append(d)
+
+    result = pd.DataFrame(out_rows)
+    result.to_csv(output_dir / "radial_velocity_by_line.csv", index=False, encoding="utf-8-sig")
+
+    # Головна таблиця для Origin: Ti1, Fe1, Ca1 зі ЗНАКАМИ.
+    table_rows = []
+    abs_table_rows = []
+    for cut in cuts:
+        row = {"Номер розрізу": cut, **{key: "" for key in keys}}
+        row_abs = {"Номер розрізу": cut, **{key: "" for key in keys}}
+        part = result[result["cut"] == cut]
+        for key in keys:
+            vals = pd.to_numeric(part.loc[part["line_key"] == key, "v_L_km_s"], errors="coerce").dropna()
+            vals_abs = pd.to_numeric(part.loc[part["line_key"] == key, "v_L_abs_km_s"], errors="coerce").dropna()
+            if len(vals):
+                row[key] = f"{vals.iloc[0]:.2f}"
+            if len(vals_abs):
+                row_abs[key] = f"{vals_abs.iloc[0]:.2f}"
+        table_rows.append(row)
+        abs_table_rows.append(row_abs)
+
+    origin_v = pd.DataFrame(table_rows)
+    origin_v_abs = pd.DataFrame(abs_table_rows)
+    origin_v.to_csv(output_dir / "origin_velocity_table.csv", index=False, encoding="utf-8-sig")
+    origin_v.to_csv(output_dir / "velocity_L_table.csv", index=False, encoding="utf-8-sig")
+    origin_v_abs.to_csv(output_dir / "origin_velocity_abs_table.csv", index=False, encoding="utf-8-sig")
+
+    with open(output_dir / "origin_velocity_table_with_units.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Номер розрізу", *keys])
+        w.writerow(["", *["vL(km/s)" for _ in keys]])
+        for _, r in origin_v.iterrows():
+            w.writerow([r["Номер розрізу"], *[r[k] for k in keys]])
+
+    if plot_main and len(cuts) >= 2:
+        plot_radial_velocity_table(output_dir, origin_v)
+    generate_latex_velocity_report(output_dir, result, origin_v, reference_cut, selected_lines)
+    return result
+
+
+def plot_radial_velocity_table(output_dir: Path, table: pd.DataFrame) -> None:
+    try:
+        if table is None or not len(table):
+            return
+        plt.figure(figsize=(8, 5))
+        x = pd.to_numeric(table["Номер розрізу"], errors="coerce")
+        for idx, col in enumerate(c for c in table.columns if c != "Номер розрізу"):
+            marker = ["s", "o", "^", "D", "v"][idx % 5]
+            y = pd.to_numeric(table[col], errors="coerce")
+            if y.notna().any():
+                plt.plot(x, y, marker=marker, label=col)
+        plt.axhline(0, color="black", linewidth=0.8)
+        plt.xlabel("Номер розрізу")
+        plt.ylabel(r"$v_L$, км/с")
+        plt.title("Променеві швидкості")
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(output_dir / "radial_velocity_vs_cut.png", dpi=180)
+        plt.close()
+    except Exception:
+        pass
+
+
+def generate_latex_velocity_report(output_dir: Path, velocity_detail: pd.DataFrame, velocity_table: pd.DataFrame, reference_cut: int = REFERENCE_VELOCITY_CUT, selected_lines=None) -> None:
+    """LaTeX-фрагмент з уточненим методом швидкостей за профілем Стокса I."""
+    selected_lines = selected_lines if selected_lines is not None else LINES
+    keys = [line["key"] for line in selected_lines]
+    output_dir = Path(output_dir)
+    lines = []
+    lines.append(r"% Автоматично створено програмою. Фрагмент для вставки в диплом.")
+    lines.append(r"\section{Визначення променевих швидкостей}")
+    lines.append("")
+    lines.append(r"Променева швидкість визначалася за нерелятивістською формулою Доплера")
+    lines.append(r"\begin{equation}")
+    lines.append(r"v_L=c\frac{\Delta\lambda}{\lambda_0},")
+    lines.append(r"\label{eq:doppler_velocity}")
+    lines.append(r"\end{equation}")
+    lines.append(r"де $c=300000~\mathrm{км/с}$, а $\lambda_0$ --- лабораторна довжина хвилі лінії.")
+    lines.append("")
+    lines.append(r"Положення сонячної лінії визначалося за усередненим профілем Стокса, а не за окремими профілями $I+V$ та $I-V$:")
+    lines.append(r"\begin{equation}")
+    lines.append(r"I(\lambda)=\frac{(I+V)+(I-V)}{2}=\frac{n+v}{2}.")
+    lines.append(r"\label{eq:stokes_i_average}")
+    lines.append(r"\end{equation}")
+    lines.append(r"Для усередненого профілю будувався бісектор. Координатою лінії $x_i(L)$ вважалася середня точка бісектора на половинній глибині профілю. Такий вибір послаблює вплив зеєманівського розщеплення та частково зменшує невизначеність, пов'язану з асиметрією крил.")
+    lines.append("")
+    lines.append(r"Репером шкали довжин хвиль була телурична лінія $H_2O$. Для кожної сонячної лінії обчислювалася signed-відстань")
+    lines.append(r"\begin{equation}")
+    lines.append(r"D_i(L)=x_i(L)-x_{H_2O}(L).")
+    lines.append(r"\label{eq:velocity_distance}")
+    lines.append(r"\end{equation}")
+    lines.append(rf"За умовний нуль відносних променевих швидкостей прийнято опорний розріз №{reference_cut}, обраний під час завантаження даних. Фізичну придатність цього розрізу як спокійної ділянки необхідно підтвердити за спостереженнями. Доплерівське зміщення визначається як")
+    lines.append(r"\begin{equation}")
+    lines.append(rf"\Delta\lambda_i(L)=D_i(L)-D_i({reference_cut}).")
+    lines.append(r"\label{eq:velocity_relative_shift}")
+    lines.append(r"\end{equation}")
+    lines.append(r"У міліангстремах остаточна формула має вигляд")
+    lines.append(r"\begin{equation}")
+    lines.append(r"v_L(i,L)=300000\,\frac{\Delta\lambda_i(L)\,10^{-3}}{\lambda_{0,i}}.")
+    lines.append(r"\label{eq:velocity_final}")
+    lines.append(r"\end{equation}")
+    lines.append(r"Знак перевірявся геометрично. Для Ti I, розташованої ліворуч від телуричної лінії, збільшення модуля віддалі означає зміщення в синю область і $v_L<0$ (підйом). Для Fe I та Ca I, розташованих праворуч, збільшення віддалі означає червоне зміщення і $v_L>0$ (опускання).")
+    lines.append("")
+
+    if velocity_table is not None and len(velocity_table):
+        rows=[]
+        for _,r in velocity_table.iterrows():
+            rows.append([r.get("Номер розрізу",""), *[r.get(key, "") for key in keys]])
+        lines.append(_latex_table(["Розріз", *[line["label"] for line in selected_lines]], rows,
+                                  r"Променеві швидкості $v_L$, км/с, визначені за бісектором Стокса $I$ на половинній глибині.",
+                                  "tab:radial_velocity_results"))
+        lines.append("")
+
+    if velocity_detail is not None and len(velocity_detail):
+        rows=[]
+        for _,r in velocity_detail.iterrows():
+            if str(r.get("line_key")) not in keys:
+                continue
+            rows.append([int(r.get("cut")),r.get("line_key",""),
+                         _fmt_tex_num(r.get("x_line_center_mA"),3),
+                         _fmt_tex_num(r.get("delta_line_minus_H2O_signed_mA"),3),
+                         _fmt_tex_num(r.get("doppler_delta_lambda_signed_mA"),3),
+                         _fmt_tex_num(r.get("v_L_km_s"),3)])
+        lines.append(_latex_table(["Розріз","Лінія",r"$x_i$, m\AA",r"$D_i$, m\AA",r"$\Delta\lambda_i$, m\AA",r"$v_L$, км/с"], rows,
+                                  r"Проміжні величини уточненого визначення променевих швидкостей.",
+                                  "tab:radial_velocity_detail"))
+
+    insert_text="\n".join(lines)+"\n"
+    full_text="\n".join([
+        r"\documentclass[14pt,a4paper]{extarticle}",
+        r"\usepackage[utf8]{inputenc}",r"\usepackage[T2A]{fontenc}",
+        r"\usepackage[ukrainian]{babel}",r"\usepackage{amsmath,amssymb}",
+        r"\usepackage{geometry}",r"\geometry{left=2.54cm,right=1.27cm,top=2cm,bottom=2cm}",
+        r"\begin{document}",insert_text,r"\end{document}",""])
+    (output_dir/"velocity_calculations_insert.tex").write_text(insert_text,encoding="utf-8")
+    (output_dir/"velocity_calculations_full.tex").write_text(full_text,encoding="utf-8")
+    mag_insert=output_dir/"calculations_insert.tex"
+    if mag_insert.exists():
+        combined=mag_insert.read_text(encoding="utf-8")+"\n\n"+insert_text
+        (output_dir/"calculations_with_velocity_insert.tex").write_text(combined,encoding="utf-8")
+        combined_full="\n".join([
+            r"\documentclass[14pt,a4paper]{extarticle}",r"\usepackage[utf8]{inputenc}",
+            r"\usepackage[T2A]{fontenc}",r"\usepackage[ukrainian]{babel}",
+            r"\usepackage{amsmath,amssymb}",r"\usepackage{geometry}",
+            r"\geometry{left=2.54cm,right=1.27cm,top=2cm,bottom=2cm}",
+            r"\begin{document}",combined,r"\end{document}",""])
+        (output_dir/"calculations_with_velocity_full.tex").write_text(combined_full,encoding="utf-8")
+
+
 def run_processing(
     input_dir: Path,
     output_dir: Path,
     cuts: List[int],
     manual_corrections_file: Optional[Path] = None,
     progress_callback=None,
+    reference_cut: Optional[int] = REFERENCE_VELOCITY_CUT,
+    selected_line_keys=None,
+    halpha_diagnostic=True,
+    L_step_Mm=1.0,
+    L_zero_cut=0.0,
+    stokes_mapping="unknown",
+    plot_main=True,
+    plot_diagnostics=True,
 ) -> dict:
+    selected_lines = select_magnetic_lines(
+        selected_line_keys if selected_line_keys is not None else DEFAULT_MAGNETIC_LINES)
+    if stokes_mapping not in ("unknown", "n_plus", "v_plus"):
+        raise ValueError("Невідома відповідність поляризацій n/v до I±V")
+    if not (np.isfinite(float(L_step_Mm)) and float(L_step_Mm) > 0
+            and np.isfinite(float(L_zero_cut))):
+        raise ValueError("Координата L має використовувати додатний крок у мегаметрах")
+    # Store the exact method and parameters used, so later exporting doesn't
+    # silently mix a new line catalogue with old result files.
+    import json
+    from spectral_lines import REFERENCE_LINES
+    with (Path(output_dir).parent / "processing_selection.json").open("w", encoding="utf-8") as f:
+        json.dump({"magnetic_lines": selected_lines, "reference_lines":REFERENCE_LINES,
+                   "halpha_diagnostic": bool(halpha_diagnostic),
+                   "L_step_Mm":float(L_step_Mm), "L_zero_cut":float(L_zero_cut),
+                   "stokes_mapping": stokes_mapping,
+                   "plot_main": bool(plot_main),
+                   "plot_diagnostics": bool(plot_diagnostics),
+                   "notes": ["Line offsets x0_mA are measured offsets in the table of 25.09.2026; lambda_A is independent laboratory wavelength.",
+                             "H-alpha is emission diagnostic only; H2O is wavelength calibration reference.",
+                             "n/v mapping is required before physical Stokes V and its sign can be asserted."]}, f, ensure_ascii=False, indent=2)
     if output_dir.exists():
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(output_dir).parent / "processing_selection.json",
+                    Path(output_dir) / "processing_selection.json")
 
     manual = load_manual_corrections(manual_corrections_file)
     all_results: List[dict] = []
@@ -1275,11 +1865,12 @@ def run_processing(
     all_logs: List[str] = []
 
     for i, cut in enumerate(cuts):
-        results, calib, logs = process_cut(cut, manual, input_dir, output_dir)
+        results, calib, logs = process_cut(cut, manual, input_dir, output_dir, selected_lines, halpha_diagnostic, plot_diagnostics)
         all_results.extend(results)
         all_calib.append(calib)
         all_logs.extend(logs)
         all_logs.append("")
+        plt.close("all")
         if progress_callback:
             progress_callback(i + 1, len(cuts), f"Оброблено розріз {cut}")
 
@@ -1289,22 +1880,66 @@ def run_processing(
     else:
         pd.DataFrame().to_csv(output_dir / "summary_B_by_line.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(all_calib).to_csv(output_dir / "calibration_summary.csv", index=False, encoding="utf-8-sig")
-    write_origin_tables(output_dir, summary, cuts)
+    write_origin_tables(output_dir, summary, cuts, selected_lines)
 
     # LaTeX-файли з формулами та таблицями розрахунків для вставки в диплом.
     try:
-        generate_latex_calculation_report(output_dir, summary, pd.DataFrame(all_calib), cuts)
+        generate_latex_calculation_report(output_dir, summary, pd.DataFrame(all_calib), cuts, selected_lines)
     except Exception as exc:
         all_logs.append(f"[warning] Не вдалося створити LaTeX-звіт: {exc}")
 
-    # Графіки Bc і BW для швидкої перевірки.
+    # Не вибираємо нульову точку автоматично з довільного спектра.
+    calibrated_cuts = {
+        int(c["cut"]) for c in all_calib if c.get("status") == "ok"
+    }
+    if reference_cut is None:
+        all_logs.append("[info] Відносні променеві швидкості: опорний розріз не обрано.")
+    elif reference_cut not in cuts or reference_cut not in calibrated_cuts:
+        all_logs.append(
+            f"[warning] Відносні променеві швидкості не обчислювалися: "
+            f"опорний розріз {reference_cut} відсутній або не відкалібрований."
+        )
+    else:
+        try:
+            compute_radial_velocity_outputs(
+                output_dir, summary, pd.DataFrame(all_calib), cuts, reference_cut, selected_lines, plot_main
+            )
+            # Historical explanatory diagram refers to the fixed Ti/Fe/Ca set only.
+            if plot_diagnostics and [line["key"] for line in selected_lines] == DEFAULT_MAGNETIC_LINES:
+                plot_velocity_sign_scheme(output_dir)
+            all_logs.append(f"[info] Опорний розріз для відносних швидкостей: {reference_cut}")
+        except Exception as exc:
+            all_logs.append(f"[warning] Не вдалося розрахувати променеві швидкості: {exc}")
+
+    # This catalogue is a scientific table, not an optional plot.
     try:
-        bc = pd.read_csv(output_dir / "origin_Bc_table.csv")
-        bw = pd.read_csv(output_dir / "origin_BW_table.csv")
-        plot_B_table(output_dir, bc, "Bc", "Bc_vs_cut.png")
-        plot_B_table(output_dir, bw, "BW", "BW_vs_cut.png")
-    except Exception:
-        pass
+        line_fields = ['key', 'label', 'element', 'multiplet', 'lambda_A',
+                       'excitation_eV', 'g_eff', 'x0_mA', 'C', 'hW_km', 'hC_km']
+        pd.DataFrame(selected_lines)[line_fields].to_csv(
+            output_dir / 'article_selected_spectral_lines.csv',
+            index=False, encoding='utf-8-sig')
+    except Exception as exc:
+        all_logs.append(f"[warning] Не вдалося записати параметри спектральних ліній: {exc}")
+
+    # Графіки Bc і BW для швидкої перевірки.
+    if plot_main and len(cuts) >= 2:
+        try:
+            bc = pd.read_csv(output_dir / "origin_Bc_table.csv")
+            bw = pd.read_csv(output_dir / "origin_BW_table.csv")
+            plot_B_table(output_dir, bc, "Bc", "Bc_vs_cut.png")
+            plot_B_table(output_dir, bw, "BW", "BW_vs_cut.png")
+        except Exception:
+            pass
+
+    # Article-like figures and research tables; plots are derived from this
+    # run only and must never assume the original article's reported numbers.
+    if plot_main:
+        try:
+            from article_figures import create_article_figures
+            create_article_figures(output_dir, cuts, selected_lines, halpha_diagnostic,
+                                   float(L_step_Mm), float(L_zero_cut), stokes_mapping)
+        except Exception as exc:
+            all_logs.append(f"[warning] Не вдалося побудувати основні графіки: {exc}")
 
     template_rows = []
     for c in all_calib:
@@ -1314,7 +1949,7 @@ def run_processing(
             "v_h2o_raw": "",
             "n_extra_x_mA": 0,
             "v_extra_x_mA": 0,
-            "comment": "за потреби вкажи вручну H2O raw; додатковий extra_x: + вправо, - вліво",
+            "comment": "за потреби вкажіть вручну H2O raw; додатковий extra_x: + вправо, - вліво",
         })
     write_manual_template(template_rows, output_dir / "manual_x_corrections_template.csv")
 

@@ -8,9 +8,9 @@
     <div class="alert alert-danger mb-4">{{ error }}</div>
     {% endif %}
 
+    <form method="post" action="/process" enctype="multipart/form-data" id="uploadForm">
     <div class="card mb-4">
       <div class="card-body p-4 p-md-5">
-        <form method="post" action="/process" enctype="multipart/form-data" id="uploadForm">
 
           <div class="mb-4">
             <label class="form-label">назва запуску</label>
@@ -27,47 +27,481 @@
                   <span class="sparkle">✧</span>
                   <span class="sparkle">✦</span>
                 </div>
-                <p class="mb-1" style="color:var(--muted)">click або перетягни файли сюди</p>
-                <small>формат: <code>s10n.dat</code> / <code>s10v.dat</code></small>
+                <p class="mb-1" style="color:var(--muted)">Натисніть або перетягніть файли сюди</p>
+                <small>формат: <code>s17n.dat</code> / <code>s17v.dat</code> або <code>c17n.dat</code> / <code>c17v.dat</code></small>
               </div>
               <div id="fileList" class="mt-2 text-center"></div>
             </div>
             <input type="file" id="datFiles" name="dat_files" accept=".dat" multiple class="d-none" onchange="showFiles(this)"/>
           </div>
 
-          <div class="mb-4">
-            <label class="form-label">ручні поправки</label>
-            <input type="file" name="manual_corrections" accept=".csv" class="form-control"/>
-            <div class="form-text mt-2">необов'язково: manual_h2o_corrections.csv або manual_x_corrections.csv</div>
-          </div>
-
           <div class="d-grid">
-            <button type="submit" class="btn btn-primary btn-lg">start processing</button>
+            <button type="button" class="btn btn-primary btn-lg" id="submitBtn">process</button>
+          </div>
+          <div id="uploadError" class="alert alert-danger mt-3" role="alert" hidden></div>
+      </div>
+    </div>
+
+          <div id="settingsModal" class="settings-modal" hidden role="dialog" aria-modal="true"
+               aria-labelledby="settingsTitle" aria-describedby="settingsDescription">
+            <div class="settings-modal-shade" id="settingsBackdrop"></div>
+            <div class="settings-modal-window" role="document">
+              <div class="settings-modal-header">
+                <div>
+                  <h3 id="settingsTitle" tabindex="-1" class="mb-1">налаштування обробки</h3>
+                  <p id="settingsDescription" class="form-text mb-0">Перевірте параметри й натисніть «Почати обробку».</p>
+                </div>
+                <button type="button" id="settingsClose" class="btn btn-sm btn-outline-secondary settings-close"
+                        aria-label="Закрити налаштування">✕</button>
+              </div>
+              <div class="settings-modal-scroll">
+                <div class="settings-files-summary mb-3" id="settingsFilesSummary" aria-live="polite"></div>
+    <div class="mb-4 p-3" style="border:1px solid rgba(255,255,255,.28);border-radius:5px">
+      <label class="form-label fw-bold">спектральні лінії для розрахунків</label>
+      <div class="form-text mb-3">Параметри з оновленої таблиці від 25.09.2026. Позначте тільки ті лінії металів, які потрібно обробити. Для них програма рахує Bc, BW, бісектори та, за наявності опорного розрізу, швидкості.</div>
+      {% for ln in line_catalog %}
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="magnetic_lines" value="{{ ln.key }}" id="line_{{ ln.key }}" {% if ln.key in default_lines %}checked{% endif %}>
+        <label class="form-check-label" for="line_{{ ln.key }}">
+          <strong>{{ ln.label }}</strong> <span class="text-muted">(C = {{ '%.2f'|format(ln.C) }}, g<sub>eff</sub> = {{ '%.3f'|format(ln.g_eff) }}, Δλ = {{ ln.x0_mA|int }} мÅ)</span>
+        </label>
+      </div>
+      {% endfor %}
+      <div class="mt-3 pt-3" style="border-top:1px solid rgba(255,255,255,.18)">
+        <div class="form-check mb-2">
+          <input class="form-check-input" type="checkbox" name="halpha_diagnostic" id="halphaDiagnostic" value="1" checked>
+          <label class="form-check-label" for="halphaDiagnostic"><strong>Hα 6562.800 Å — емісія та профіль</strong></label>
+        </div>
+        <div class="form-text">Hα з таблиці: C=4.73, g<sub>eff</sub>=1.05, але автоматичний розрахунок Bc/BW за алгоритмом ліній металів для емісійної Hα не використовується. H₂O (+1400 мÅ) завжди використовується лише для калібрування.</div>
+      </div>
+      <div class="d-flex gap-2 flex-wrap mt-3">
+        <button type="button" id="lineSelectAll" class="btn btn-sm btn-outline-secondary">Усі лінії металів</button>
+        <button type="button" id="lineSelectNone" class="btn btn-sm btn-outline-secondary">Зняти вибір</button>
+      </div>
+    </div>
+
+    <div class="mb-4 p-3" style="border:1px solid rgba(255,255,255,.25);border-radius:5px">
+      <input type="hidden" name="plot_options_present" value="1">
+      <label class="form-label fw-bold">які графіки створювати</label>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="plot_main" id="plotMain" value="1" checked>
+        <label class="form-check-label" for="plotMain"><strong>Основні наукові графіки</strong></label>
+      </div>
+      <div class="form-text mb-3">Профілі та бісектори вибраних ліній, порівняння полів і Стокс V (лише за підтвердженої відповідності n/v). Просторові залежності будуються за двох або більше розрізів.</div>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="plot_diagnostics" id="plotDiagnostics" value="1">
+        <label class="form-check-label" for="plotDiagnostics"><strong>Діагностичні графіки</strong></label>
+      </div>
+      <div class="form-text">Перевірка центрів ліній, визначення швидкостей і калібрування. Вимкнено за замовчуванням: усі числові розрахунки та CSV при цьому виконуються.</div>
+    </div>
+
+    <div class="mb-4 p-3" style="border:1px solid rgba(255,255,255,.25);border-radius:5px">
+      <label class="form-label fw-bold">параметри просторових графіків</label>
+      <div class="row g-3">
+        <div class="col-sm-6">
+          <label for="Lstep" class="form-label small">Крок уздовж щілини, Мм/розріз</label>
+          <input id="Lstep" class="form-control" name="L_step_Mm" type="number" min="0.01" max="100" step="any" value="1" required>
+        </div>
+        <div class="col-sm-6">
+          <label for="Lzero" class="form-label small">Розріз, якому відповідає L=0</label>
+          <input id="Lzero" class="form-control" name="L_zero_cut" type="number" step="any" value="0" required>
+        </div>
+      </div>
+      <div class="form-text mt-2">Координата L = (номер розрізу − опорний номер) × крок. Крок 1 Мм є початковим значенням. Для кожного набору спостережень перевірте масштаб уздовж щілини.</div>
+      <label for="stokesMapping" class="form-label mt-3">Відповідність n/v до I±V (для графіка Стокса V)</label>
+      <select class="form-select" name="stokes_mapping" id="stokesMapping">
+        <option value="unknown" selected>Не підтверджено — не будувати фізичний Стокс V</option>
+        <option value="n_plus">n = I+V, v = I−V</option>
+        <option value="v_plus">n = I−V, v = I+V</option>
+      </select>
+      <div class="form-text mt-2">Не вказуйте відповідність навмання: знак V і магнітна полярність можуть змінитися.</div>
+    </div>
+
+    <div class="mb-4">
+      <label for="referenceCut" class="form-label">опорний розріз для променевих швидкостей</label>
+      <select id="referenceCut" name="reference_cut" class="form-select">
+        <option value="none">не обчислювати відносні швидкості</option>
+      </select>
+      <div class="form-text mt-2" id="referenceHint">
+        Після вибору DAT-файлів тут з’являться розрізи з повними парами n/v.
+        Виберіть спокійну ділянку поза спалахом; довільний розріз змінює нуль швидкості.
+      </div>
+    </div>
+
+    <div class="mb-4">
+      <label class="form-label">ручні поправки</label>
+      <input type="file" name="manual_corrections" accept=".csv" class="form-control"/>
+      <div class="form-text mt-2">необов'язково: manual_h2o_corrections.csv або manual_x_corrections.csv</div>
+    </div>
+
+                <div id="settingsError" class="alert alert-danger mt-2" role="alert" hidden></div>
+              </div>
+              <div class="settings-modal-footer">
+                <button type="button" class="btn btn-outline-secondary" id="settingsCancel">Скасувати</button>
+                <button type="submit" class="btn btn-primary" id="confirmProcessBtn">Почати обробку</button>
+              </div>
+            </div>
           </div>
 
-        </form>
+    </form>
+
+    <!-- Processing overlay -->
+    <div id="processingOverlay" style="
+      display:none;
+      position:fixed;inset:0;z-index:9999;
+      background:rgba(3,3,3,.82);
+      backdrop-filter:blur(6px);
+      -webkit-backdrop-filter:blur(6px);
+      flex-direction:column;align-items:center;justify-content:center;
+    ">
+      <div style="
+        font-family:'VT323','Share Tech Mono',monospace;
+        font-size:3.6rem;letter-spacing:.28em;color:rgba(255,255,255,.94);
+        text-shadow:3px 3px 0 #000;text-transform:lowercase;margin-bottom:.6rem;
+      ">solar flare</div>
+      <canvas id="flareCanvas" width="240" height="240" style="image-rendering:pixelated"></canvas>
+      <div style="
+        font-family:'VT323','Share Tech Mono',monospace;
+        font-size:2rem;letter-spacing:.2em;color:rgba(255,255,255,.94);
+        text-shadow:2px 2px 0 #000;margin-top:1.2rem;text-transform:lowercase;
+      ">обробка даних</div>
+      <div id="procStatus" style="
+        font-family:'Share Tech Mono',monospace;font-size:.85rem;
+        color:rgba(255,255,255,.55);letter-spacing:.08em;margin-top:.6rem;min-height:1.2em;
+      ">ініціалізація...</div>
+      <div id="procTime" style="
+        font-family:'Share Tech Mono',monospace;font-size:.8rem;
+        color:rgba(255,180,50,.7);letter-spacing:.08em;margin-top:.35rem;min-height:1.2em;
+      "></div>
+      <div style="
+        margin-top:1.1rem;width:300px;height:18px;
+        border:2px solid rgba(255,255,255,.78);
+        box-shadow:inset 3px 3px 0 rgba(255,255,255,.12),inset -3px -3px 0 rgba(0,0,0,.52),4px 4px 0 rgba(0,0,0,.42);
+        background:rgba(0,0,0,.5);
+      ">
+        <div id="procBar" style="
+          height:100%;width:0%;
+          background:repeating-linear-gradient(90deg,#cc5500 0,#cc5500 8px,#ff8800 8px,#ff8800 16px);
+          transition:width .1s;
+        "></div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-header">підказка</div>
+      <div class="card-header">hint</div>
       <div class="card-body">
-        <p class="mb-2">Завантаж DAT-файли парами:</p>
-        <p class="mb-0"><code>s4n.dat</code>, <code>s4v.dat</code>, <code>s6n.dat</code>, <code>s6v.dat</code> ...</p>
+        <p class="mb-2">Завантажуйте DAT-файли парами <strong>n + v</strong> з однаковим префіксом і номером розрізу:</p>
+        <p class="mb-1"><code>s4n.dat</code> + <code>s4v.dat</code> або <code>c17n.dat</code> + <code>c17v.dat</code></p>
+        <small>Дозволені суфікси на кшталт <code>c17n_15.dat</code> / <code>c17v_15.dat</code>. Файли без пари пропускаються з попередженням. Третю колонку DAT (похибку) поточний алгоритм не використовує.</small>
       </div>
     </div>
 
   </div>
 </div>
 
+<style>
+/* Local modal: no dependency on a browser tab or Bootstrap JavaScript. */
+.settings-modal[hidden], #settingsError[hidden], #uploadError[hidden] { display: none !important; }
+.settings-modal { position:fixed;inset:0;z-index:8000;display:flex;align-items:center;justify-content:center;padding:16px; }
+.settings-modal-shade { position:absolute;inset:0;background:rgba(0,0,0,.86);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px); }
+.settings-modal-window { position:relative;z-index:1;width:min(850px,100%);max-height:calc(100vh - 32px);display:flex;flex-direction:column;min-height:0;
+  color:var(--text);border:2px solid var(--line);background:rgba(8,9,10,.98);
+  box-shadow:inset 3px 3px 0 rgba(255,255,255,.13),inset -3px -3px 0 rgba(0,0,0,.6),8px 8px 0 rgba(0,0,0,.75); }
+.settings-modal-header { flex-shrink:0;display:flex;align-items:start;justify-content:space-between;gap:12px;padding:18px 22px 12px;border-bottom:1px solid var(--line-soft); }
+.settings-modal-scroll { min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:19px 22px 4px; }
+.settings-modal-footer { flex-shrink:0;display:flex;justify-content:end;gap:12px;padding:15px 22px 18px;border-top:1px solid var(--line-soft);background:rgba(0,0,0,.88); }
+.settings-files-summary { padding:9px 11px;border:1px solid var(--line-soft);color:var(--muted);font-size:.86rem; }
+.settings-modal .form-check { padding-left:1.6em; }
+.settings-modal .form-check-input { cursor:pointer; }
+.settings-modal .form-control, .settings-modal .form-select { color:var(--text); }
+body.settings-open { overflow:hidden; }
+/* The navbar is normally a higher stacking context than .page-wrap. */
+body.settings-open .navbar, body.processing-active .navbar { z-index:0 !important; }
+body.settings-open .page-wrap, body.processing-active .page-wrap { z-index:11 !important; }
+@media(max-width:550px){ .settings-modal{padding:8px} .settings-modal-window{max-height:calc(100vh - 16px)}
+  .settings-modal-header{padding:13px 14px 10px} .settings-modal-scroll{padding:13px 14px 4px}
+  .settings-modal-footer{padding:12px 14px} .settings-modal-footer .btn{font-size:.8rem} }
+</style>
+
 <script>
+// ── processing overlay ────────────────────────────────────────────────────────
+const processingForm = document.getElementById('uploadForm');
+const settingsModal = document.getElementById('settingsModal');
+const settingsError = document.getElementById('settingsError');
+const uploadError = document.getElementById('uploadError');
+const processButton = document.getElementById('submitBtn');
+const confirmProcessButton = document.getElementById('confirmProcessBtn');
+let settingsConfirmed = false;
+let processingStarted = false;
+let previousFocus = null;
+
+function showUploadError(message) {
+  uploadError.textContent = message;
+  uploadError.hidden = !message;
+}
+function showSettingsError(message) {
+  settingsError.textContent = message;
+  settingsError.hidden = !message;
+  if (message) settingsError.scrollIntoView({block:'nearest'});
+}
+function openSettings() {
+  if (processingStarted) return;
+  const files = Array.from(document.getElementById('datFiles').files || []);
+  if (!files.length) {
+    showUploadError('Спочатку виберіть файли DAT для обробки.');
+    document.getElementById('datFiles').focus();
+    return;
+  }
+  if (files.some(f => !f.name.toLowerCase().endsWith('.dat'))) {
+    showUploadError('Для обробки потрібні файли у форматі .dat.');
+    return;
+  }
+  showUploadError('');
+  showSettingsError('');
+  settingsConfirmed = false;
+  previousFocus = document.activeElement;
+  document.getElementById('settingsFilesSummary').textContent =
+    `Файлів завантажено: ${files.length}. Перевірте вибір ліній і параметри перед запуском.`;
+  settingsModal.hidden = false;
+  document.body.classList.add('settings-open');
+  document.getElementById('settingsTitle').focus();
+}
+function closeSettings() {
+  settingsModal.hidden = true;
+  document.body.classList.remove('settings-open');
+  settingsConfirmed = false;
+  showSettingsError('');
+  if (previousFocus && previousFocus.focus) previousFocus.focus();
+}
+processButton.addEventListener('click', openSettings);
+document.getElementById('settingsClose').addEventListener('click', closeSettings);
+document.getElementById('settingsCancel').addEventListener('click', closeSettings);
+document.getElementById('settingsBackdrop').addEventListener('click', closeSettings);
+document.addEventListener('keydown', function(e) {
+  if (settingsModal.hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeSettings(); return; }
+  if (e.key !== 'Tab') return;
+  const focusable = Array.from(settingsModal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])'))
+    .filter(el => el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === document.getElementById('settingsTitle'))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+confirmProcessButton.addEventListener('click', function() { settingsConfirmed = true; });
+processingForm.addEventListener('submit', function(e) {
+  // Enter from the first screen must open settings, never start calculations.
+  if (processingStarted) { e.preventDefault(); return; }
+  if (settingsModal.hidden || !settingsConfirmed) {
+    e.preventDefault();
+    openSettings();
+    return;
+  }
+  const chosen = processingForm.querySelectorAll('input[name="magnetic_lines"]:checked');
+  if (!chosen.length) {
+    e.preventDefault();
+    settingsConfirmed = false;
+    showSettingsError('Позначте щонайменше одну спектральну лінію металу.');
+    return;
+  }
+  const step = Number(document.getElementById('Lstep').value);
+  const zero = Number(document.getElementById('Lzero').value);
+  if (!Number.isFinite(step) || step <= 0 || step > 100 ||
+      !Number.isFinite(zero) || Math.abs(zero) > 100000) {
+    e.preventDefault();
+    settingsConfirmed = false;
+    showSettingsError('Перевірте крок і початкову координату L.');
+    return;
+  }
+  // Only after explicit confirmation start the old animation and POST /process.
+  processingStarted = true;
+  document.body.classList.add('processing-active');
+  settingsModal.hidden = true;
+  document.body.classList.remove('settings-open');
+  confirmProcessButton.disabled = true;
+  const overlay = document.getElementById('processingOverlay');
+  overlay.style.display = 'flex';
+  startFlareAnimation();
+  startProgressBar();
+});
+
+function startProgressBar() {
+  const msgs = [
+    'ініціалізація...','завантаження файлів...','калібрування спектрів...',
+    'обробка h₂o ліній...','розрахунок магнітного поля...','майже готово...'
+  ];
+  const bar     = document.getElementById('procBar');
+  const st      = document.getElementById('procStatus');
+  const timeEl  = document.getElementById('procTime');
+
+  // Estimate ~30s per file pair
+  const nFiles  = document.getElementById('datFiles').files.length;
+  const pairs   = Math.max(1, Math.ceil(nFiles / 2));
+  let remaining = pairs * 30;
+
+  function fmtTime(s) {
+    if (s <= 0) return 'завершення...';
+    if (s < 60) return `приблизно ${s} с`;
+    const m = Math.floor(s / 60), sec = s % 60;
+    return sec > 0 ? `приблизно ${m} хв ${sec} с` : `приблизно ${m} хв`;
+  }
+
+  timeEl.textContent = fmtTime(remaining);
+
+  const ticker = setInterval(() => {
+    if (remaining > 0) { remaining--; timeEl.textContent = fmtTime(remaining); }
+  }, 1000);
+
+  let progress = 0, msgIdx = 0;
+  setInterval(() => {
+    progress = Math.min(progress + 0.6 + Math.random()*1.4, 92);
+    bar.style.width = progress + '%';
+    const next = Math.floor(progress / (92 / msgs.length));
+    if (next > msgIdx && next < msgs.length) { msgIdx = next; st.textContent = msgs[msgIdx]; }
+  }, 200);
+}
+
+function startFlareAnimation() {
+  const cv  = document.getElementById('flareCanvas');
+  const ctx = cv.getContext('2d');
+  const PX  = 8, N = cv.width / PX;
+  const cx  = (N-1)/2, cy = (N-1)/2;
+
+  function sunLayer(r, c) {
+    const d = Math.sqrt((c-cx)**2+(r-cy)**2);
+    if (d < 3.2) return 1; if (d < 5.0) return 2;
+    if (d < 6.5) return 3; if (d < 7.5) return 4; return 0;
+  }
+
+  class Flare {
+    constructor(tOff) { this.t = tOff||0; this._init(); }
+    _init() {
+      this.angle  = Math.random()*Math.PI*2;
+      this.arcLen = 5 + Math.random()*4;
+      this.spread = 0.8 + Math.random()*0.8;
+      this.side   = Math.random()<0.5?1:-1;
+      this.maxT   = 55 + Math.floor(Math.random()*30);
+    }
+    cells(prog) {
+      const out=[], steps=Math.floor(prog*this.arcLen*3);
+      for(let i=0;i<=steps;i++){
+        const u=i/(this.arcLen*3), dist=7.2+u*this.arcLen*1.4;
+        const aOff=Math.sin(u*Math.PI)*this.spread*this.side, a=this.angle+aOff;
+        const pc=cx+Math.cos(a)*dist, pr=cy+Math.sin(a)*dist, b=Math.sin(u*Math.PI);
+        out.push({c:Math.round(pc),r:Math.round(pr),b});
+        if(b>0.3){const pa=a+Math.PI/2;
+          out.push({c:Math.round(pc+Math.cos(pa)),r:Math.round(pr+Math.sin(pa)),b:b*0.5});
+          out.push({c:Math.round(pc-Math.cos(pa)),r:Math.round(pr-Math.sin(pa)),b:b*0.5});}
+      }
+      return out;
+    }
+    tick(){
+      this.t++; if(this.t>this.maxT){this.t=0;this._init();}
+      const prog=Math.min(this.t/this.maxT,1);
+      const alpha=prog<0.7?1:(1-(prog-0.7)/0.3);
+      return{cells:this.cells(prog),alpha};
+    }
+  }
+
+  const flares=[new Flare(0),new Flare(30)];
+  const sparks=[];
+  function spawnSpark(){
+    const a=Math.random()*Math.PI*2;
+    sparks.push({c:cx+Math.cos(a)*7.8,r:cy+Math.sin(a)*7.8,
+      vc:Math.cos(a)*(0.05+Math.random()*0.08),vr:Math.sin(a)*(0.05+Math.random()*0.08),
+      life:0,maxLife:20+Math.floor(Math.random()*20)});
+  }
+  function dc(c,r,col){
+    if(c<0||c>=N||r<0||r>=N)return;
+    ctx.fillStyle=col; ctx.fillRect(c*PX,r*PX,PX,PX);
+  }
+  let frame=0;
+  function draw(){
+    ctx.clearRect(0,0,cv.width,cv.height);
+    for(let r=0;r<N;r++) for(let c=0;c<N;c++){
+      const l=sunLayer(r,c); if(!l)continue;
+      const f=0.92+0.08*Math.sin(frame*0.1+r*0.3+c*0.2);
+      if(l===1) ctx.fillStyle=`rgb(255,255,${Math.floor(220*f)})`;
+      else if(l===2) ctx.fillStyle=`rgb(255,${Math.floor(200*f)},0)`;
+      else if(l===3) ctx.fillStyle=`rgb(255,${Math.floor(120*f)},0)`;
+      else           ctx.fillStyle=`rgb(${Math.floor(220*f)},${Math.floor(60*f)},0)`;
+      ctx.fillRect(c*PX,r*PX,PX,PX);
+    }
+    flares.forEach(f=>{
+      const{cells,alpha}=f.tick();
+      cells.forEach(({c,r,b})=>{
+        const v=Math.floor(255*b*alpha);
+        dc(c,r,`rgb(255,${Math.floor(v*0.55)},0)`);
+        if(b>0.7&&alpha>0.5) dc(c,r,`rgb(255,255,${Math.floor(180*b*alpha)})`);
+      });
+    });
+    if(frame%3===0) spawnSpark();
+    for(let i=sparks.length-1;i>=0;i--){
+      const s=sparks[i]; s.c+=s.vc; s.r+=s.vr; s.life++;
+      const a=1-s.life/s.maxLife;
+      dc(Math.round(s.c),Math.round(s.r),`rgb(255,${Math.floor(255*a*0.5)},0)`);
+      if(s.life>=s.maxLife) sparks.splice(i,1);
+    }
+    if(frame%4===0){
+      const fa=Math.random()*Math.PI*2,fd=Math.random()*4;
+      dc(Math.round(cx+Math.cos(fa)*fd),Math.round(cy+Math.sin(fa)*fd),'#ffffff');
+    }
+    frame++; requestAnimationFrame(draw);
+  }
+  draw();
+}
+
+// ── file upload UI ────────────────────────────────────────────────────────────
+document.getElementById('lineSelectAll').addEventListener('click', () =>
+  document.querySelectorAll('input[name="magnetic_lines"]').forEach(c => c.checked = true));
+document.getElementById('lineSelectNone').addEventListener('click', () =>
+  document.querySelectorAll('input[name="magnetic_lines"]').forEach(c => c.checked = false));
 function showFiles(input) {
   const list = document.getElementById('fileList');
   const label = document.getElementById('dropLabel');
   const files = Array.from(input.files || []);
   if (!files.length) return;
   label.style.display = 'none';
-  list.innerHTML = files.map(f => `<span class="badge me-1 mb-1">${f.name}</span>`).join('');
+  list.replaceChildren();
+  files.forEach(f => {
+    const chip = document.createElement('span');
+    chip.className = 'badge me-1 mb-1';
+    chip.textContent = f.name;
+    list.appendChild(chip);
+  });
+  updateReferenceCuts(files);
+}
+
+function updateReferenceCuts(files) {
+  const select = document.getElementById('referenceCut');
+  const prev = select.value;
+  const byPair = new Map();
+  for (const file of files) {
+    const m = /^([sc])(\d+)([nv])(_[a-z0-9_-]+)?\.dat$/i.exec(file.name);
+    if (!m) continue;
+    const cut = Number(m[2]);
+    const key = `${m[1].toLowerCase()}:${cut}:${(m[4] || '').toLowerCase()}`;
+    if (!byPair.has(key)) byPair.set(key, {cut, kinds: new Set()});
+    byPair.get(key).kinds.add(m[3].toLowerCase());
+  }
+  const cuts = [...new Set([...byPair.values()]
+    .filter(v => v.kinds.has('n') && v.kinds.has('v'))
+    .map(v => v.cut))].sort((a, b) => a - b);
+
+  select.replaceChildren();
+  select.add(new Option('не обчислювати відносні швидкості', 'none'));
+  for (const cut of cuts) select.add(new Option(`розріз ${cut}`, String(cut)));
+  if (cuts.some(cut => String(cut) === prev)) {
+    select.value = prev;
+  } else if (prev === 'none' && cuts.includes(4)) {
+    // Зберігаємо стару поведінку для початкового набору з розрізом 4.
+    select.value = '4';
+  } else {
+    select.value = 'none';
+  }
+  document.getElementById('referenceHint').textContent = cuts.length
+    ? `Повні пари: ${cuts.join(', ')}. Вибирайте опорний розріз лише тоді, коли він справді відповідає спокійній ділянці.`
+    : 'Повних пар n/v поки немає. Для відносних швидкостей потрібен опорний спектр.';
 }
 
 const dz = document.getElementById('dropZone');

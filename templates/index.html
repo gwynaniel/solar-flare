@@ -1,8 +1,67 @@
 {% extends "base.html" %}
 {% block title %}Запуски — Solar Flare Processor{% endblock %}
 {% block content %}
+
+<!-- Delete confirm modal -->
+<div id="deleteModal" style="
+  display:none;position:fixed;inset:0;z-index:9999;
+  background:rgba(3,3,3,.80);backdrop-filter:blur(6px);
+  align-items:center;justify-content:center;
+">
+  <div style="
+    border:2px solid rgba(255,255,255,.78);
+    background:rgba(10,10,15,.92);
+    box-shadow:inset 3px 3px 0 rgba(255,255,255,.12),inset -3px -3px 0 rgba(0,0,0,.62),6px 6px 0 rgba(0,0,0,.52);
+    padding:2.2rem 2.5rem;max-width:380px;width:90%;text-align:center;
+  ">
+    <div style="font-family:'VT323',monospace;font-size:2.2rem;letter-spacing:.12em;text-shadow:2px 2px 0 #000;margin-bottom:.6rem;">видалити run?</div>
+    <div id="deleteModalName" style="color:rgba(255,255,255,.6);font-size:.9rem;margin-bottom:1.6rem;letter-spacing:.06em;"></div>
+    <div style="display:flex;gap:1rem;justify-content:center;">
+      <button onclick="closeDeleteModal()" class="btn btn-outline-secondary px-4">скасувати</button>
+      <form id="deleteForm" method="post" style="margin:0">
+        <button type="submit" class="btn btn-outline-danger px-4"><i class="bi bi-trash me-1"></i>видалити</button>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+function confirmDelete(runId, runName) {
+  document.getElementById('deleteModalName').textContent = runName;
+  document.getElementById('deleteForm').action = '/run/' + runId + '/delete';
+  const m = document.getElementById('deleteModal');
+  m.style.display = 'flex';
+}
+function closeDeleteModal() {
+  document.getElementById('deleteModal').style.display = 'none';
+}
+document.getElementById('deleteModal').addEventListener('click', function(e) {
+  if (e.target === this) closeDeleteModal();
+});
+</script>
+<!-- One-click bulk history action, protected by an explicit confirmation modal. -->
+<div id="clearRunsModal" role="dialog" aria-modal="true" aria-labelledby="clearRunsTitle"
+     style="display:none;position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,.82);align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(6px)">
+  <div style="width:min(480px,100%);padding:28px;background:rgba(10,10,15,.97);border:2px solid rgba(255,255,255,.8);box-shadow:6px 6px 0 #000">
+    <h4 id="clearRunsTitle" class="mb-3">Очистити історію runs?</h4>
+    <p>Буде назавжди видалено <strong>{{ runs|length }}</strong> запусків і всі результати в їхніх папках (таблиці, DAT, графіки).</p>
+    <p class="text-warning small">Файли, які ви раніше експортували в інші папки, залишаться. Скасувати очищення після підтвердження неможливо.</p>
+    <form method="post" action="{{ url_for('delete_all_runs') }}" id="clearRunsForm">
+      <label for="clearRunsConfirm" class="form-label">Для підтвердження введіть ВИДАЛИТИ</label>
+      <input id="clearRunsConfirm" name="confirm_text" type="text" class="form-control mb-3"
+             autocomplete="off" placeholder="ВИДАЛИТИ" required>
+      <div class="d-flex flex-wrap justify-content-end gap-2">
+        <button type="button" id="cancelClearRuns" class="btn btn-outline-secondary">Скасувати</button>
+        <button id="confirmClearRuns" type="submit" class="btn btn-outline-danger" disabled>Видалити всі запуски</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div class="d-flex align-items-center mb-4">
   <h3 class="mb-0 me-auto">runs</h3>
+  {% if runs %}
+  <button id="openClearRuns" type="button" class="btn btn-outline-danger me-2"><i class="bi bi-trash me-1"></i>Очистити історію runs</button>
+  {% endif %}
   <a href="/upload" class="btn btn-primary px-4"><i class="bi bi-plus-circle me-2"></i>upload file</a>
 </div>
 
@@ -38,9 +97,7 @@
         </div>
         <div class="d-flex gap-2">
           <a href="/run/{{ run.id }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-eye me-1"></i>open</a>
-          <form method="post" action="/run/{{ run.id }}/delete" onsubmit="return confirm('Видалити цей запуск?')">
-            <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i></button>
-          </form>
+          <button class="btn btn-outline-danger btn-sm" onclick="confirmDelete('{{ run.id }}','{{ run.name }}')"><i class="bi bi-trash"></i></button>
         </div>
       </div>
     </div>
@@ -48,4 +105,22 @@
   {% endfor %}
 </div>
 {% endif %}
+<script>
+(() => {
+  const modal = document.getElementById('clearRunsModal');
+  const input = document.getElementById('clearRunsConfirm');
+  const confirmButton = document.getElementById('confirmClearRuns');
+  const close = () => { modal.style.display='none'; input.value=''; confirmButton.disabled=true; };
+  document.getElementById('openClearRuns')?.addEventListener('click', () => {
+    modal.style.display='flex'; input.focus();
+  });
+  document.getElementById('cancelClearRuns').addEventListener('click', close);
+  modal.addEventListener('click', e => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal.style.display === 'flex') close(); });
+  input.addEventListener('input', () => { confirmButton.disabled = input.value.trim() !== 'ВИДАЛИТИ'; });
+  document.getElementById('clearRunsForm').addEventListener('submit', e => {
+    if (input.value.trim() !== 'ВИДАЛИТИ') e.preventDefault();
+  });
+})();
+</script>
 {% endblock %}

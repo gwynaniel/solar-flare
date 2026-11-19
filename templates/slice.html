@@ -1,6 +1,30 @@
 {% extends "base.html" %}
 {% block title %}Розріз {{ cut }} — {{ meta.name }}{% endblock %}
 {% block content %}
+{% if slice_article_figures %}
+<div class="card mb-4">
+  <div class="card-header">профілі, бісектори та параметр Стокса V — розріз {{ cut }}</div>
+  <div class="card-body">
+    <p class="small text-muted">Графіки побудовані за вибраними для цього запуску лініями. Стокс V формується лише за заданої відповідності n/v до I±V.</p>
+    <div class="row g-3">
+      {% for filename in slice_article_figures %}
+      <div class="col-lg-6">
+        <a href="/run/{{ meta.id }}/img/slice_{{ '%02d'|format(cut) }}/{{ filename }}" target="_blank" rel="noopener">
+          <img class="plot-img" loading="lazy" alt="{{ filename }}"
+               src="/run/{{ meta.id }}/img/slice_{{ '%02d'|format(cut) }}/{{ filename }}">
+        </a>
+        <p class="small text-muted mt-1">{{ filename
+            |replace('article_fig3_profiles_bisectors_', 'Профілі та бісектори — ')
+            |replace('article_fig4_bisectors_selected_lines', 'Порівняння бісекторів вибраних ліній')
+            |replace('article_fig7_Stokes_V_gradient_', 'Стокс V та dI/dλ — ')
+            |replace('.png', '') }}</p>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
 
 <nav aria-label="breadcrumb" class="mb-3">
   <ol class="breadcrumb">
@@ -12,7 +36,11 @@
 
 <h3 class="mb-4"><i class="bi bi-graph-up me-2 text-primary"></i>Розріз {{ cut }}</h3>
 
-{# ── Plots ─────────────────────────────────────────────────────────────── #}
+{# ── Diagnostic plots are optional and collapsed by default ────────── #}
+{% if has_full_plot or has_h2o_plot or has_halpha_plot or diagnostic_figures %}
+<details class="card mb-4">
+  <summary class="card-header" style="cursor:pointer">Діагностичні графіки (натисніть, щоб розгорнути)</summary>
+  <div class="card-body">
 <div class="row g-3 mb-4">
   {% if has_full_plot %}
   <div class="col-12">
@@ -49,6 +77,22 @@
   {% endif %}
 </div>
 
+{% if diagnostic_figures %}
+<div class="row g-3 mb-2">
+  {% for plot in diagnostic_figures %}
+  <div class="col-lg-6">
+    <a href="/run/{{ meta.id }}/img/slice_{{ '%02d'|format(cut) }}/{{ plot.filename }}" target="_blank" rel="noopener">
+      <img class="plot-img" loading="lazy" alt="{{ plot.description }}" src="/run/{{ meta.id }}/img/slice_{{ '%02d'|format(cut) }}/{{ plot.filename }}">
+    </a>
+    <p class="small text-muted mt-1">{{ plot.description }}</p>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+  </div>
+</details>
+{% endif %}
+
 {# ── Line B results ────────────────────────────────────────────────────── #}
 {% if line_summary %}
 <div class="card mb-4">
@@ -68,7 +112,7 @@
           <thead class="table-dark">
             <tr>
               {% for key in line_summary[0].keys() %}
-              <th>{{ key }}</th>
+              <th>{{ key|column_label }}</th>
               {% endfor %}
             </tr>
           </thead>
@@ -112,7 +156,7 @@
               <thead class="table-light">
                 <tr>
                   {% for key in ld.pairs[0].keys() %}
-                  <th>{{ key }}</th>
+                  <th>{{ key|column_label }}</th>
                   {% endfor %}
                 </tr>
               </thead>

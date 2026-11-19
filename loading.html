@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>Solar Flare — Завантаження</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #06060e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+  #title {
+    color: #ffbb44;
+    font-size: 22px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    margin-top: 24px;
+  }
+  #status {
+    color: #776655;
+    font-size: 13px;
+    margin-top: 12px;
+    letter-spacing: 1px;
+    min-height: 18px;
+  }
+  #bar-wrap {
+    margin-top: 20px;
+    width: 320px;
+    height: 22px;
+    border: 3px solid #333;
+    background: #0a0a0a;
+  }
+  #bar-fill {
+    height: 100%;
+    width: 0%;
+    background: repeating-linear-gradient(90deg,#cc5500 0,#cc5500 8px,#ff8800 8px,#ff8800 16px);
+    transition: width 0.1s;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="c" width="240" height="240" style="image-rendering:pixelated"></canvas>
+<div id="title">Solar Flare</div>
+<div id="status">Ініціалізація...</div>
+<div id="bar-wrap"><div id="bar-fill"></div></div>
+
+<script>
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const PX  = 8;
+const N   = cv.width / PX; // 30
+const cx  = (N-1)/2, cy = (N-1)/2;
+
+function sunLayer(r, c) {
+  const d = Math.sqrt((c-cx)**2+(r-cy)**2);
+  if (d < 3.2) return 1;
+  if (d < 5.0) return 2;
+  if (d < 6.5) return 3;
+  if (d < 7.5) return 4;
+  return 0;
+}
+
+class Flare {
+  constructor(tOffset) { this.t = tOffset||0; this._init(); }
+  _init() {
+    this.angle   = Math.random() * Math.PI * 2;
+    this.arcLen  = 5 + Math.random() * 4;
+    this.spread  = 0.8 + Math.random() * 0.8;
+    this.side    = Math.random() < 0.5 ? 1 : -1;
+    this.maxT    = 55 + Math.floor(Math.random() * 30);
+  }
+  cells(prog) {
+    const out = [];
+    const steps = Math.floor(prog * this.arcLen * 3);
+    for (let i = 0; i <= steps; i++) {
+      const u    = i / (this.arcLen * 3);
+      const dist = 7.2 + u * this.arcLen * 1.4;
+      const aOff = Math.sin(u * Math.PI) * this.spread * this.side;
+      const a    = this.angle + aOff;
+      const pc   = cx + Math.cos(a) * dist;
+      const pr   = cy + Math.sin(a) * dist;
+      const b    = Math.sin(u * Math.PI);
+      out.push({ c: Math.round(pc), r: Math.round(pr), b });
+      if (b > 0.3) {
+        const pa = a + Math.PI/2;
+        out.push({ c: Math.round(pc+Math.cos(pa)), r: Math.round(pr+Math.sin(pa)), b: b*0.5 });
+        out.push({ c: Math.round(pc-Math.cos(pa)), r: Math.round(pr-Math.sin(pa)), b: b*0.5 });
+      }
+    }
+    return out;
+  }
+  tick() {
+    this.t++;
+    if (this.t > this.maxT) { this.t = 0; this._init(); }
+    const prog  = Math.min(this.t / this.maxT, 1);
+    const alpha = prog < 0.7 ? 1 : (1 - (prog-0.7)/0.3);
+    return { cells: this.cells(prog), alpha };
+  }
+}
+
+const flares = [new Flare(0), new Flare(30)];
+const sparks = [];
+
+function spawnSpark() {
+  const a = Math.random() * Math.PI * 2;
+  sparks.push({
+    c: cx + Math.cos(a) * 7.8,
+    r: cy + Math.sin(a) * 7.8,
+    vc: Math.cos(a) * (0.05 + Math.random()*0.08),
+    vr: Math.sin(a) * (0.05 + Math.random()*0.08),
+    life: 0, maxLife: 20 + Math.floor(Math.random()*20),
+  });
+}
+
+function drawCell(c, r, color) {
+  if (c < 0 || c >= N || r < 0 || r >= N) return;
+  ctx.fillStyle = color;
+  ctx.fillRect(c*PX, r*PX, PX, PX);
+}
+
+let frame = 0;
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const l = sunLayer(r, c);
+    if (!l) continue;
+    const f = 0.92 + 0.08 * Math.sin(frame*0.1 + r*0.3 + c*0.2);
+    if      (l===1) ctx.fillStyle = `rgb(255,255,${Math.floor(220*f)})`;
+    else if (l===2) ctx.fillStyle = `rgb(255,${Math.floor(200*f)},0)`;
+    else if (l===3) ctx.fillStyle = `rgb(255,${Math.floor(120*f)},0)`;
+    else            ctx.fillStyle = `rgb(${Math.floor(220*f)},${Math.floor(60*f)},0)`;
+    ctx.fillRect(c*PX, r*PX, PX, PX);
+  }
+
+  flares.forEach(f => {
+    const { cells, alpha } = f.tick();
+    cells.forEach(({ c, r, b }) => {
+      const v = Math.floor(255 * b * alpha);
+      drawCell(c, r, `rgb(255,${Math.floor(v*0.55)},0)`);
+      if (b > 0.7 && alpha > 0.5)
+        drawCell(c, r, `rgb(255,255,${Math.floor(180*b*alpha)})`);
+    });
+  });
+
+  if (frame % 3 === 0) spawnSpark();
+  for (let i = sparks.length-1; i >= 0; i--) {
+    const s = sparks[i];
+    s.c += s.vc; s.r += s.vr; s.life++;
+    const a = 1 - s.life/s.maxLife;
+    drawCell(Math.round(s.c), Math.round(s.r), `rgb(255,${Math.floor(255*a*0.5)},0)`);
+    if (s.life >= s.maxLife) sparks.splice(i, 1);
+  }
+
+  if (frame % 4 === 0) {
+    const fa = Math.random()*Math.PI*2, fd = Math.random()*4;
+    drawCell(Math.round(cx+Math.cos(fa)*fd), Math.round(cy+Math.sin(fa)*fd), '#ffffff');
+  }
+
+  frame++;
+  requestAnimationFrame(draw);
+}
+draw();
+
+// Loading bar + status
+const msgs = [
+  'Ініціалізація...',
+  'Завантаження модулів...',
+  'Калібрування спектрів...',
+  'Обробка H₂O ліній...',
+  'Підготовка інтерфейсу...',
+  'Майже готово...',
+];
+const bar    = document.getElementById('bar-fill');
+const status = document.getElementById('status');
+let progress = 0, msgIdx = 0;
+
+setInterval(() => {
+  progress = Math.min(progress + 1 + Math.random()*3, 92);
+  bar.style.width = progress + '%';
+  const next = Math.floor(progress / (92 / msgs.length));
+  if (next > msgIdx && next < msgs.length) { msgIdx = next; status.textContent = msgs[msgIdx]; }
+}, 150);
+
+// Navigation is handled by Python (run_app.pyw) via window.load_url()
+</script>
+</body>
+</html>

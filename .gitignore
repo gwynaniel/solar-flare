@@ -1,0 +1,12 @@
+# Generated runs, local outputs and diagnostics
+runs/
+results_bisectors/
+__pycache__/
+*.py[cod]
+*.log
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.DS_Store

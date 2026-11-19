@@ -9,6 +9,29 @@
   </ol>
 </nav>
 
+<!-- Delete confirm modal -->
+<div id="deleteModal" style="
+  display:none;position:fixed;inset:0;z-index:9999;
+  background:rgba(3,3,3,.80);backdrop-filter:blur(6px);
+  align-items:center;justify-content:center;
+">
+  <div style="
+    border:2px solid rgba(255,255,255,.78);
+    background:rgba(10,10,15,.92);
+    box-shadow:inset 3px 3px 0 rgba(255,255,255,.12),inset -3px -3px 0 rgba(0,0,0,.62),6px 6px 0 rgba(0,0,0,.52);
+    padding:2.2rem 2.5rem;max-width:380px;width:90%;text-align:center;
+  ">
+    <div style="font-family:'VT323',monospace;font-size:2.2rem;letter-spacing:.12em;text-shadow:2px 2px 0 #000;margin-bottom:.6rem;">видалити run?</div>
+    <div style="color:rgba(255,255,255,.6);font-size:.9rem;margin-bottom:1.6rem;letter-spacing:.06em;">{{ meta.name }}</div>
+    <div style="display:flex;gap:1rem;justify-content:center;">
+      <button onclick="document.getElementById('deleteModal').style.display='none'" class="btn btn-outline-secondary px-4">скасувати</button>
+      <form method="post" action="/run/{{ meta.id }}/delete" style="margin:0">
+        <button type="submit" class="btn btn-outline-danger px-4"><i class="bi bi-trash me-1"></i>видалити</button>
+      </form>
+    </div>
+  </div>
+</div>
+
 <div class="d-flex align-items-center mb-4 flex-wrap gap-2">
   <h3 class="mb-0 me-auto">{{ meta.name }}</h3>
   <small class="text-muted"><i class="bi bi-clock me-1"></i>{{ meta.timestamp[:19].replace('T',' ') }}</small>
@@ -19,7 +42,36 @@
   {% else %}
     <span class="badge bg-primary fs-6"><i class="bi bi-arrow-repeat me-1"></i>Обробка</span>
   {% endif %}
+  <button class="btn btn-outline-danger btn-sm" onclick="document.getElementById('deleteModal').style.display='flex'">
+    <i class="bi bi-trash me-1"></i>видалити
+  </button>
 </div>
+
+<script>
+document.getElementById('deleteModal').addEventListener('click', function(e) {
+  if (e.target === this) this.style.display = 'none';
+});
+</script>
+
+{% if meta.reference_cut is defined and meta.reference_cut is not none %}
+<p class="text-muted small mb-3">Опорний розріз для відносних променевих швидкостей: <strong>{{ meta.reference_cut }}</strong>. За ним задано нуль швидкості, не абсолютну швидкість плазми.</p>
+{% endif %}
+
+{% if meta.selected_line_labels %}
+<p class="text-muted small mb-2"><strong>Лінії цього запуску:</strong> {{ meta.selected_line_labels|join(', ') }}.
+{% if meta.halpha_diagnostic %} Hα — емісійна діагностика.{% endif %} H₂O — калібрування.</p>
+<p class="text-muted small mb-3">Координата щілини: L = (розріз − {{ meta.L_zero_cut|default(0) }}) × {{ meta.L_step_Mm|default(1) }} Мм.
+{% if meta.stokes_mapping == 'unknown' %} Відповідність n/v до I±V не задано: графіки фізичного Стокса V вимкнено.{% endif %}</p>
+{% endif %}
+
+{% if meta.warnings %}
+<div class="alert alert-warning">
+  <h6>Попередження щодо завантажених даних</h6>
+  {% for warning in meta.warnings %}
+    <p class="mb-1">{{ warning }}</p>
+  {% endfor %}
+</div>
+{% endif %}
 
 {% if meta.status == 'error' %}
 <div class="alert alert-danger">
@@ -29,6 +81,27 @@
 {% endif %}
 
 {% if meta.status == 'done' %}
+
+{% if article_plots %}
+<div class="card mb-4">
+  <div class="card-header">графіки спектральної діагностики</div>
+  <div class="card-body">
+    <p class="text-muted small">Графіки побудовано за даними поточного запуску. У розділі експорту можна окремо зберегти основні та діагностичні зображення.</p>
+    <div class="row g-3">
+    {% for plot in article_plots %}
+      <div class="col-lg-6">
+        <figure class="mb-2">
+          <a href="/run/{{ meta.id }}/img/{{ plot.filename }}" target="_blank" rel="noopener">
+            <img class="plot-img" loading="lazy" src="/run/{{ meta.id }}/img/{{ plot.filename }}" alt="{{ plot.description }}">
+          </a>
+          <figcaption class="small text-muted mt-2">{{ plot.description }}</figcaption>
+        </figure>
+      </div>
+    {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
 
 {# ── B-field summary table ─────────────────────────────────────────────── #}
 {% if origin %}
@@ -40,6 +113,7 @@
       <a href="/run/{{ meta.id }}/download/origin_B_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV Bc</a>
       <a href="/run/{{ meta.id }}/download/calculations_insert.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX</a>
       <a href="/run/{{ meta.id }}/download/calculations_full.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX full</a>
+      <a href="/run/{{ meta.id }}/download/calculations_with_velocity_insert.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX + vL</a>
       <a href="/run/{{ meta.id }}/download/origin_Bc_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>Bc</a>
       <a href="/run/{{ meta.id }}/download/origin_BW_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>BW</a>
       <a href="/run/{{ meta.id }}/download/origin_B_table_with_units.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV з одиницями</a>
@@ -52,7 +126,7 @@
           <thead class="table-dark">
             <tr>
               {% for key in origin[0].keys() %}
-              <th>{{ key }}</th>
+              <th>{{ key|column_label("origin_B_table.csv") }}</th>
               {% endfor %}
             </tr>
           </thead>
@@ -66,6 +140,67 @@
             {% endfor %}
           </tbody>
         </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+
+{# ── Radial velocity summary table ─────────────────────────────────────── #}
+{% if velocity %}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-speedometer2 me-1"></i>Променеві швидкості vL (км/с) по розрізах</span>
+    <div class="d-flex gap-2">
+      <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#velocityBox">Показати/сховати</button>
+      <a href="/run/{{ meta.id }}/download/origin_velocity_table.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV vL</a>
+      <a href="/run/{{ meta.id }}/download/radial_velocity_by_line.csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>детально</a>
+      <a href="/run/{{ meta.id }}/download/velocity_calculations_insert.tex" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>LaTeX vL</a>
+    </div>
+  </div>
+  <div id="velocityBox" class="collapse show">
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover mb-0 text-center">
+          <thead class="table-dark">
+            <tr>
+              {% for key in velocity[0].keys() %}
+              <th>{{ key|column_label("origin_velocity_table.csv") }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in velocity %}
+            <tr>
+              {% for val in row.values() %}
+              <td>{{ val if val != '' else '—' }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{% if velocity %}
+<div class="row g-3 mb-4">
+  <div class="col-lg-7">
+    <div class="card h-100">
+      <div class="card-header">графік променевих швидкостей</div>
+      <div class="card-body p-2">
+        <img src="/run/{{ meta.id }}/img/radial_velocity_vs_cut.png" class="plot-img" alt="vL versus cut">
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card h-100">
+      <div class="card-header">схема знаків швидкості</div>
+      <div class="card-body p-2">
+        <img src="/run/{{ meta.id }}/img/velocity_sign_scheme.png" class="plot-img" alt="velocity sign scheme">
       </div>
     </div>
   </div>
@@ -99,7 +234,7 @@
 {% if summary %}
 <div class="card mb-4">
   <div class="card-header d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-list-columns me-1"></i>summary_B_by_line &mdash; всі лінії</span>
+    <span><i class="bi bi-list-columns me-1"></i>Магнітне поле — деталі за спектральними лініями (Bc та BW)</span>
     <div class="d-flex gap-2">
       <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#summaryBox">Показати/сховати</button>
       <a href="/run/{{ meta.id }}/download/summary_B_by_line.csv" class="btn btn-sm btn-outline-secondary">
@@ -114,7 +249,7 @@
           <thead class="table-dark">
             <tr>
               {% for key in summary[0].keys() %}
-              <th>{{ key }}</th>
+              <th>{{ key|column_label }}</th>
               {% endfor %}
             </tr>
           </thead>
@@ -138,7 +273,7 @@
 {% if calib_summary %}
 <div class="card mb-4">
   <div class="card-header d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-sliders me-1"></i>calibration_summary</span>
+    <span><i class="bi bi-sliders me-1"></i>Калібрування — зведення по розрізах</span>
     <div class="d-flex gap-2 align-items-center">
       <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#calibSummaryBox">Показати/сховати</button>
       <a href="/run/{{ meta.id }}/download/calibration_summary.csv" class="btn btn-sm btn-outline-secondary">
@@ -153,7 +288,7 @@
           <thead class="table-dark">
             <tr>
               {% for key in calib_summary[0].keys() %}
-              <th>{{ key }}</th>
+              <th>{{ key|column_label }}</th>
               {% endfor %}
             </tr>
           </thead>
@@ -191,6 +326,358 @@
 {% endif %}
 
 {% endif %}{# end status == done #}
+
+
+{% if export_counts.values()|sum > 0 %}
+<div class="card mt-4 mb-4" id="exportSection">
+  <div class="card-header"><i class="bi bi-folder2-open me-2"></i>Експорт результатів запуску</div>
+  <div class="card-body p-4">
+    <p class="mb-3">Оберіть, що саме зберегти. У вибраній папці буде створено <strong>окрему папку «{{ meta.name }}»</strong> з підпапками за типом результатів, розрізами та спектральними лініями.</p>
+    <form id="exportForm" method="post" action="{{ url_for('run_export_zip', run_id=meta.id) }}">
+      <div class="mb-3">
+        <label class="form-label d-block">Типи файлів</label>
+        <div class="row row-cols-1 row-cols-md-2 g-2">
+          {% for key, config in export_categories.items() %}
+          {% if key not in ['main_plots', 'diagnostic_plots', 'plots_pdf'] %}
+          <div class="col">
+            <label class="d-flex align-items-start gap-2 p-2 export-category" for="export-{{ key }}">
+              <input type="checkbox" class="form-check-input mt-1 export-check" id="export-{{ key }}"
+                     name="export_categories" value="{{ key }}"
+                     {% if export_counts[key] == 0 %}disabled{% elif key in ['tables', 'calibrated', 'bisectors', 'plots_pdf'] %}checked{% endif %}>
+              <span>{{ config[0] }} <small class="text-muted">({{ export_counts[key] }})</small></span>
+            </label>
+          </div>
+          {% endif %}
+          {% endfor %}
+        </div>
+        <div class="d-flex flex-wrap gap-2 mt-2">
+          <button type="button" id="exportSelectAll" class="btn btn-sm btn-outline-secondary">Вибрати все</button>
+          <button type="button" id="exportSelectNone" class="btn btn-sm btn-outline-secondary">Зняти всі галочки</button>
+        </div>
+      </div>
+
+      {% if table_groups %}
+      <div id="tableSelectionPanel" class="mb-4 p-3 border rounded" style="border-color:rgba(255,255,255,.3)!important">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+          <div>
+            <div class="fw-semibold"><i class="bi bi-table me-1"></i>Які саме таблиці CSV зберегти?</div>
+            <div class="small text-muted">Вибирайте окремі таблиці або одразу всі розрізи потрібного типу.</div>
+          </div>
+          <span id="selectedTableCount" class="small text-muted" role="status" aria-live="polite"></span>
+        </div>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+          <button type="button" id="tableSelectAll" class="btn btn-sm btn-outline-secondary">Усі таблиці</button>
+          <button type="button" id="tableSelectNone" class="btn btn-sm btn-outline-secondary">Жодної таблиці</button>
+        </div>
+        <div class="row g-2">
+        {% for group in table_groups %}
+          <div class="col-12{% if not group.per_slice %} col-xl-6{% endif %}">
+            <div class="p-2 h-100 rounded" style="border:1px solid rgba(255,255,255,.2)">
+              <div class="d-flex align-items-start gap-2">
+                {% if group.count > 1 %}
+                  <input type="checkbox" id="{{ group.key }}" class="form-check-input mt-1 export-table-group" data-group="{{ group.key }}">
+                {% else %}
+                  {% set item = group['items'][0] %}
+                  <input type="checkbox" id="{{ group.key }}" class="form-check-input mt-1 export-table-file"
+                         name="export_tables" value="{{ item.id }}" data-group="{{ group.key }}"
+                         {% if item.default %}checked{% endif %}>
+                {% endif %}
+                <div class="flex-grow-1">
+                  <label class="fw-semibold mb-0" for="{{ group.key }}">{{ group.title }}</label>
+                  <div class="text-muted small">{{ group.description }}</div>
+                  {% if group.count > 1 %}
+                    <details class="mt-2">
+                      <summary class="small" style="cursor:pointer">Обрати окремі розрізи ({{ group.count }})</summary>
+                      <div class="mt-2 d-flex flex-wrap gap-2 ps-2">
+                        {% for item in group['items'] %}
+                        <label class="d-inline-flex align-items-center gap-2 px-2 py-1 border rounded small">
+                          <input type="checkbox" class="form-check-input m-0 export-table-file"
+                                 name="export_tables" value="{{ item.id }}" data-group="{{ group.key }}"
+                                 {% if item.default %}checked{% endif %}>
+                          {{ item.label }}
+                        </label>
+                        {% endfor %}
+                      </div>
+                    </details>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          </div>
+        {% endfor %}
+        </div>
+        <p class="form-text mb-0 mt-3">У завантажених копіях назви CSV та заголовки стовпців будуть українською з позначеннями фізичних величин і одиниць. Оригінальні файли й обчислення не змінюються.</p>
+      </div>
+      {% endif %}
+
+      {# Graph export is configured only after clicking Download or ZIP. #}
+      {% if plot_groups %}
+      <div id="plotExportModal" role="dialog" aria-modal="true" aria-labelledby="plotExportModalTitle"
+           style="display:none;position:fixed;inset:0;z-index:10025;background:rgba(0,0,0,.83);align-items:center;justify-content:center;padding:14px;backdrop-filter:blur(6px)">
+        <div class="border p-3 p-md-4" style="background:rgba(10,11,13,.97);border:2px solid rgba(255,255,255,.8)!important;box-shadow:6px 6px 0 #000;width:min(900px,100%);max-height:90vh;overflow-y:auto">
+          <h4 id="plotExportModalTitle" class="mb-2">Вибір графіків для експорту</h4>
+          <p class="text-muted small">Позначте потрібні графіки та формат. У PDF буде по одній сторінці для кожного вибраного графіка. Непозначені графіки не експортуються.</p>
+          <div class="mb-3">
+            <div class="fw-semibold mb-2">Формат збереження</div>
+            <div class="d-flex flex-wrap gap-3">
+              <label class="d-flex align-items-center gap-2"><input class="form-check-input m-0" type="radio" name="plot_format" value="pdf" checked> Один PDF</label>
+              <label class="d-flex align-items-center gap-2"><input class="form-check-input m-0" type="radio" name="plot_format" value="png"> Окремі PNG</label>
+              <label class="d-flex align-items-center gap-2"><input class="form-check-input m-0" type="radio" name="plot_format" value="both"> PDF та окремі PNG</label>
+            </div>
+          </div>
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+            <button type="button" id="plotSelectAll" class="btn btn-sm btn-outline-secondary">Позначити всі</button>
+            <button type="button" id="plotSelectNone" class="btn btn-sm btn-outline-secondary">Зняти всі галочки</button>
+            <span id="selectedPlotCount" class="text-muted small ms-auto" role="status" aria-live="polite"></span>
+          </div>
+          <div class="mb-3" style="max-height:44vh;overflow-y:auto;border:1px solid rgba(255,255,255,.3);padding:10px">
+            {% for group in plot_groups %}
+              <details class="mb-3" open>
+                <summary class="fw-semibold" style="cursor:pointer">{{ group.title }} ({{ group.count }})</summary>
+                <div class="ps-2 pt-2 d-grid gap-2">
+                  {% for plot in group['items'] %}
+                  <label class="d-flex gap-2 align-items-start py-1 small" style="cursor:pointer">
+                    <input class="form-check-input plot-selection-check mt-1" type="checkbox"
+                           name="export_plots" value="{{ plot.id }}" {% if plot.default %}checked{% endif %}>
+                    <span>{{ plot.label }} <span class="text-muted">({{ plot.id }})</span></span>
+                  </label>
+                  {% endfor %}
+                </div>
+              </details>
+            {% endfor %}
+          </div>
+          <div id="plotExportModalError" class="text-danger small mb-2" role="alert"></div>
+          <div class="d-flex justify-content-end flex-wrap gap-2">
+            <button type="button" id="cancelPlotExport" class="btn btn-outline-secondary">Скасувати</button>
+            <button type="button" id="confirmPlotExport" class="btn btn-primary px-3">Завантажити вибрані графіки</button>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="mb-3">
+        <label for="destinationPath" class="form-label">Куди зберегти (папка на комп'ютері)</label>
+        <div class="input-group">
+          <input type="text" id="destinationPath" name="destination_path" class="form-control"
+                 placeholder="наприклад: C:\Users\...\Documents\Solar Flares" autocomplete="off">
+          <button type="button" class="btn btn-outline-secondary" id="chooseExportFolder">
+            <i class="bi bi-folder2-open me-1"></i>Обрати папку
+          </button>
+        </div>
+        <div class="form-text">Можна натиснути «Обрати папку» або ввести її шлях вручну. Якщо папка запуску вже існує, буде створено нову з додатком (2), (3) тощо — наявні результати не перезаписуються.</div>
+      </div>
+
+      <div class="d-flex gap-2 flex-wrap align-items-center">
+        <button type="button" id="exportToFolder" class="btn btn-primary px-4">
+          <i class="bi bi-download me-1"></i>Завантажити
+        </button>
+        <button type="button" id="exportAsZip" class="btn btn-outline-secondary">
+          <i class="bi bi-file-zip me-1"></i>Завантажити ZIP
+        </button>
+      </div>
+      <div id="exportStatus" class="mt-3 small" role="status" aria-live="polite" style="white-space:pre-wrap"></div>
+    </form>
+  </div>
+</div>
+
+<script>
+(() => {
+  const form = document.getElementById('exportForm');
+  const status = document.getElementById('exportStatus');
+  const destination = document.getElementById('destinationPath');
+  const picker = document.getElementById('chooseExportFolder');
+  const folderButton = document.getElementById('exportToFolder');
+  const zipButton = document.getElementById('exportAsZip');
+  const checks = [...form.querySelectorAll('.export-check:not(:disabled)')];
+  const tablesCategory = document.getElementById('export-tables');
+  const tablePanel = document.getElementById('tableSelectionPanel');
+  const tableChecks = [...form.querySelectorAll('.export-table-file')];
+  const groupChecks = [...form.querySelectorAll('.export-table-group')];
+  const tableCount = document.getElementById('selectedTableCount');
+  const plotsCategory = document.getElementById('export-plots');
+  const plotModal = document.getElementById('plotExportModal');
+  const plotChecks = plotModal ? [...plotModal.querySelectorAll('.plot-selection-check')] : [];
+  const plotError = document.getElementById('plotExportModalError');
+  const plotCount = document.getElementById('selectedPlotCount');
+  let exportModeAfterPopup = null;
+  const syncPlotCount = () => {
+    if (plotCount) plotCount.textContent = `Вибрано: ${plotChecks.filter(c => c.checked).length} із ${plotChecks.length}`;
+  };
+  plotChecks.forEach(check => check.addEventListener('change', syncPlotCount));
+  document.getElementById('plotSelectAll')?.addEventListener('click', () => {
+    plotChecks.forEach(c => { c.checked = true; }); syncPlotCount();
+  });
+  document.getElementById('plotSelectNone')?.addEventListener('click', () => {
+    plotChecks.forEach(c => { c.checked = false; }); syncPlotCount();
+  });
+  syncPlotCount();
+
+  const showStatus = (message, isError = false) => {
+    status.style.color = isError ? '#ff9a9a' : '#bdebc6';
+    status.textContent = message;
+  };
+  const syncTableGroups = () => {
+    groupChecks.forEach(group => {
+      const children = tableChecks.filter(el => el.dataset.group === group.dataset.group);
+      const n = children.filter(el => el.checked).length;
+      group.checked = n === children.length;
+      group.indeterminate = n > 0 && n < children.length;
+    });
+    if (tableCount) {
+      const n = tableChecks.filter(el => el.checked).length;
+      tableCount.textContent = `Вибрано: ${n} із ${tableChecks.length}`;
+    }
+  };
+  const syncTablePanel = () => {
+    const active = !!tablesCategory?.checked && !tablesCategory.disabled;
+    if (tablePanel) {
+      tablePanel.style.opacity = active ? '1' : '.52';
+      tableChecks.forEach(el => { el.disabled = !active; });
+      groupChecks.forEach(el => { el.disabled = !active; });
+      ['tableSelectAll', 'tableSelectNone'].forEach(id => {
+        const button = document.getElementById(id);
+        if (button) button.disabled = !active;
+      });
+    }
+    syncTableGroups();
+  };
+  const hasSelection = () => {
+    if (!checks.some(el => el.checked)) {
+      showStatus('Оберіть хоча б один тип файлів.', true);
+      return false;
+    }
+    if (tablesCategory?.checked && !tableChecks.some(el => el.checked)) {
+      showStatus('Для категорії «Таблиці CSV» позначте хоча б одну конкретну таблицю.', true);
+      tablePanel?.scrollIntoView({behavior:'smooth', block:'center'});
+      return false;
+    }
+    return true;
+  };
+  document.getElementById('exportSelectAll').addEventListener('click', () => {
+    checks.forEach(el => { el.checked = true; });
+    tableChecks.forEach(el => { el.checked = true; });
+    syncTablePanel();
+  });
+  document.getElementById('exportSelectNone').addEventListener('click', () => {
+    checks.forEach(el => { el.checked = false; });
+    tableChecks.forEach(el => { el.checked = false; });
+    syncTablePanel();
+  });
+  document.getElementById('tableSelectAll')?.addEventListener('click', () => {
+    tableChecks.forEach(el => { el.checked = true; });
+    syncTableGroups();
+  });
+  document.getElementById('tableSelectNone')?.addEventListener('click', () => {
+    tableChecks.forEach(el => { el.checked = false; });
+    syncTableGroups();
+  });
+  groupChecks.forEach(group => group.addEventListener('change', () => {
+    tableChecks.filter(el => el.dataset.group === group.dataset.group)
+      .forEach(el => { el.checked = group.checked; });
+    syncTableGroups();
+  }));
+  tableChecks.forEach(el => el.addEventListener('change', syncTableGroups));
+  tablesCategory?.addEventListener('change', syncTablePanel);
+  syncTablePanel();
+
+  // pywebview desktop launcher: native OS dialog. Ordinary browser: Flask/Tk
+  // dialog on the same computer. Text entry and ZIP remain available as fallbacks.
+  picker.addEventListener('click', async () => {
+    picker.disabled = true;
+    showStatus('Відкриття вікна вибору папки...');
+    try {
+      let path = '';
+      if (window.pywebview?.api?.choose_export_directory) {
+        path = await window.pywebview.api.choose_export_directory();
+      } else {
+        const response = await fetch('{{ url_for('choose_export_directory') }}', {
+          method: 'POST', credentials: 'same-origin'
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Не вдалося відкрити вибір папки.');
+        path = payload.path;
+      }
+      if (path) {
+        destination.value = Array.isArray(path) ? path[0] : path;
+        showStatus('Папку обрано. Тепер натисніть «Завантажити».');
+      } else {
+        showStatus('Вибір папки скасовано.');
+      }
+    } catch (error) {
+      showStatus('Не вдалося обрати папку: ' + (error.message || error) +
+                 '. Можна ввести шлях вручну або завантажити ZIP.', true);
+    } finally {
+      picker.disabled = false;
+    }
+  });
+
+  const executeFolderExport = async () => {
+    folderButton.disabled = true;
+    showStatus('Копіювання вибраних файлів...');
+    try {
+      const response = await fetch('{{ url_for('run_export_folder', run_id=meta.id) }}', {
+        method: 'POST', body: new FormData(form), credentials: 'same-origin'
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || 'Не вдалося експортувати файли.');
+      showStatus(`Готово! Збережено файлів: ${payload.count}.\nПапка: ${payload.path}`);
+    } catch (error) {
+      showStatus('Помилка збереження: ' + (error.message || error), true);
+    } finally {
+      folderButton.disabled = false;
+    }
+  };
+  const executeZipExport = () => {
+    showStatus('Формування ZIP із вибраними файлами...');
+    form.submit();
+  };
+  const closePlotPopup = () => {
+    if (plotModal) plotModal.style.display = 'none';
+    exportModeAfterPopup = null;
+  };
+  const beginExport = (mode) => {
+    if (!hasSelection()) return;
+    if (mode === 'folder' && !destination.value.trim()) {
+      showStatus('Спочатку оберіть папку для збереження результатів.', true);
+      return;
+    }
+    if (plotsCategory?.checked) {
+      if (!plotModal) {
+        showStatus('Вікно вибору графіків недоступне. Оновіть сторінку.', true);
+        return;
+      }
+      exportModeAfterPopup = mode;
+      plotError.textContent = '';
+      syncPlotCount();
+      plotModal.style.display = 'flex';
+      document.getElementById('confirmPlotExport')?.focus();
+    } else {
+      if (mode === 'folder') executeFolderExport();
+      else executeZipExport();
+    }
+  };
+  document.getElementById('cancelPlotExport')?.addEventListener('click', closePlotPopup);
+  plotModal?.addEventListener('click', event => {
+    if (event.target === plotModal) closePlotPopup();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && plotModal?.style.display === 'flex') closePlotPopup();
+  });
+  document.getElementById('confirmPlotExport')?.addEventListener('click', () => {
+    if (!plotChecks.some(check => check.checked)) {
+      plotError.textContent = 'Позначте хоча б один графік.';
+      return;
+    }
+    const mode = exportModeAfterPopup;
+    closePlotPopup();
+    if (mode === 'folder') executeFolderExport();
+    else if (mode === 'zip') executeZipExport();
+  });
+  folderButton.addEventListener('click', () => beginExport('folder'));
+  zipButton.addEventListener('click', () => beginExport('zip'));
+})();
+</script>
+{% endif %}
 
 <div class="mt-2">
   <form method="post" action="/run/{{ meta.id }}/delete" onsubmit="return confirm('Видалити цей запуск і всі результати?')">
